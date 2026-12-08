@@ -46,7 +46,7 @@ def kume_durumu(r: Any) -> dict[str, Any]:
     hb_listesi, (lider, kira_ms, son_seq, sistem) = sonuc[: len(idler)], sonuc[len(idler) :]
 
     sunucular = []
-    for sid, hb in zip(idler, hb_listesi):
+    for sid, hb in zip(idler, hb_listesi, strict=True):
         if not hb:
             sunucular.append(SunucuDurumu(id=sid, rol=CEVRIMDISI))
             continue

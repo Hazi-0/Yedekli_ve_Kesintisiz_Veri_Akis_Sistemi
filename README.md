@@ -110,7 +110,7 @@ pytest            # birim testleri + (redis-server kuruluysa) kill -9 kaos testi
 ruff check .
 ```
 
-CI, her push ve PR'da Python 3.9, 3.11 ve 3.13 üzerinde testleri ve lint'i çalıştırır.
+CI, her push ve PR'da Python 3.10, 3.12 ve 3.13 üzerinde testleri ve lint'i çalıştırır.
 
 ## Proje yapısı
 
