@@ -1,0 +1,43 @@
+# Redis ACL + TLS (karşılıklı sertifika doğrulama) ile çalıştırma:
+#
+#   python -m iha guvenlik --cikti guvenlik --tls --docker
+#   docker compose -f docker-compose.yml -f docker-compose.guvenli.yml up --build
+#
+# Her bileşen kendi rolüyle bağlanır (simulator / sunucu / izleyici) ve yalnızca
+# işi için gereken komut ve anahtarlara erişebilir. default kullanıcı kapalıdır,
+# düz TCP bağlantısı yoktur.
+#
+# Yerelde arayüz için:  set -a; . guvenlik/izleyici.env; set +a
+#   IHA_REDIS_TLS_CA=guvenlik/ca.crt IHA_REDIS_TLS_CERT=guvenlik/istemci.crt \
+#   IHA_REDIS_TLS_KEY=guvenlik/istemci.key python arayuz.py
+
+x-guvenlik-hacmi: &guvenlik-hacmi
+  - ./guvenlik:/guvenlik:ro
+
+services:
+  redis:
+    command: ["redis-server", "--port", "0", "--tls-port", "6379",
+              "--tls-cert-file", "/guvenlik/redis.crt", "--tls-key-file", "/guvenlik/redis.key",
+              "--tls-ca-cert-file", "/guvenlik/ca.crt", "--tls-auth-clients", "yes",
+              "--aclfile", "/guvenlik/users.acl", "--appendonly", "yes"]
+    volumes:
+      - redis-veri:/data
+      - ./guvenlik:/guvenlik:ro
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --tls --cacert /guvenlik/ca.crt --cert /guvenlik/istemci.crt --key /guvenlik/istemci.key ping | grep -qE 'PONG|NOAUTH'"]
+
+  sunucu-1:
+    env_file: [guvenlik/sunucu.env]
+    volumes: *guvenlik-hacmi
+  sunucu-2:
+    env_file: [guvenlik/sunucu.env]
+    volumes: *guvenlik-hacmi
+  simulator:
+    env_file: [guvenlik/simulator.env]
+    volumes: *guvenlik-hacmi
+  web:
+    env_file: [guvenlik/izleyici.env]
+    volumes: *guvenlik-hacmi
+  izle:
+    env_file: [guvenlik/izleyici.env]
+    volumes: *guvenlik-hacmi

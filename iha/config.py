@@ -60,6 +60,18 @@ class RedisAyarlari:
     port: int = field(default_factory=lambda: _env_int("IHA_REDIS_PORT", 6379))
     db: int = field(default_factory=lambda: _env_int("IHA_REDIS_DB", 0))
     password: str | None = field(default_factory=lambda: os.environ.get("IHA_REDIS_PASSWORD") or None)
+    # Redis 6+ ACL kullanıcısı (bkz. python -m iha guvenlik). Boşsa "default" kullanıcı.
+    username: str | None = field(default_factory=lambda: os.environ.get("IHA_REDIS_USERNAME") or None)
+    # TLS: IHA_REDIS_TLS=1. CA verilirse sunucu sertifikası doğrulanır;
+    # istemci sertifikası/anahtarı karşılıklı TLS (mTLS) için.
+    tls: bool = field(default_factory=lambda: _env_str("IHA_REDIS_TLS", "0").lower() in ("1", "true", "evet"))
+    tls_ca: str | None = field(default_factory=lambda: os.environ.get("IHA_REDIS_TLS_CA") or None)
+    tls_sertifika: str | None = field(default_factory=lambda: os.environ.get("IHA_REDIS_TLS_CERT") or None)
+    tls_anahtar: str | None = field(default_factory=lambda: os.environ.get("IHA_REDIS_TLS_KEY") or None)
+    # Yalnızca test için: sertifika doğrulamasını kapatır (önerilmez).
+    tls_dogrulama: bool = field(
+        default_factory=lambda: _env_str("IHA_REDIS_TLS_DOGRULA", "1").lower() not in ("0", "false", "hayir")
+    )
     connect_timeout_s: float = field(default_factory=lambda: _env_float("IHA_REDIS_CONNECT_TIMEOUT", 2.0))
     socket_timeout_s: float = field(default_factory=lambda: _env_float("IHA_REDIS_SOCKET_TIMEOUT", 5.0))
     # Redis'in kendisi de yedekli olsun istenirse: "host1:26379,host2:26379"

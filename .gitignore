@@ -43,3 +43,6 @@ htmlcov/
 kayitlar/
 *.csv
 !.env.example
+
+### Üretilen parolalar ve sertifikalar
+guvenlik/

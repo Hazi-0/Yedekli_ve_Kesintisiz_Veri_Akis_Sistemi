@@ -88,8 +88,23 @@ Hepsi `python -m iha <komut>` ile de çalışır:
 | `web [--host 127.0.0.1] [--port 8080]` | Tarayıcı arayüzü (komutlar dışarıdan `IHA_WEB_TOKEN` ile) |
 | `izle [--json] [--olaylar 20]` | Küme durumunu terminalde izler |
 | `komut stop` / `komut devam` / `komut devret [--hedef sunucu-1]` | Acil durdurma, devam, manuel failover |
+| `guvenlik --cikti guvenlik [--tls] [--docker]` | Rol başına ACL kullanıcıları, parolalar ve TLS sertifikaları üretir |
 | `kaos --hedef 127.0.0.1:6379 --dinle 127.0.0.1:6380 [--gecikme-ms 20] [--kopar-olasilik 0.05] [--bolunme 30:5]` | Redis önünde ağ arızası enjekte eden vekil |
 | `kayit disa-aktar ucus.csv` / `kayit oynat ucus.csv [--hiz 5]` | İşlenmiş akışı CSV'ye yaz / kaydı yeniden oynat |
+
+## Güvenlik (Redis ACL + TLS)
+
+```bash
+python -m iha guvenlik --cikti guvenlik --tls --docker
+docker compose -f docker-compose.yml -f docker-compose.guvenli.yml up --build
+```
+
+- Her bileşen kendi kullanıcısıyla bağlanır ve yalnızca işi için gerekeni yapabilir. **simulator** yalnızca telemetri akışına yazar. **sunucu** `iha:*` anahtarlarında çalışır; FLUSHALL, CONFIG, KEYS gibi komutlar yasaktır. **izleyici** (arayüz, web, komut aracı) durumu okur ve komut gönderebilir ama telemetri yazamaz.
+- `default` kullanıcı kapalıdır. Parolalar ACL dosyasında yalnızca SHA-256 özetiyle durur.
+- TLS karşılıklı doğrulamalıdır: istemci sertifikası olmayan bağlanamaz, düz TCP kapalıdır.
+- Testler gerçek `redis-server` ile her rolün işini yapabildiğini ve yetkisiz komutların reddedildiğini doğrular.
+
+Ortam değişkenleri: `IHA_REDIS_USERNAME`, `IHA_REDIS_PASSWORD`, `IHA_REDIS_TLS=1`, `IHA_REDIS_TLS_CA`, `IHA_REDIS_TLS_CERT`, `IHA_REDIS_TLS_KEY`.
 
 ## Yapılandırma
 

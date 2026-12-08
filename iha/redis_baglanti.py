@@ -20,16 +20,34 @@ def redis_olustur(ayar: RedisAyarlari | None = None) -> Any:
     böylece Redis'in kendisi çökse bile Sentinel yeni ana düğüme yönlendirir.
     """
     import redis
+    from redis.backoff import ExponentialBackoff
+    from redis.retry import Retry
 
     ayar = ayar or RedisAyarlari()
     ortak = dict(
+        # Kısa, sınırlı yeniden deneme: kalıcı hatalarda (yanlış parola, ACL)
+        # redis-py'nin uzun varsayılan denemeleri yerine hemen hata dönülür;
+        # yeniden bağlanmayı bileşenlerin kendi döngüleri yönetir.
+        retry=Retry(ExponentialBackoff(cap=0.5, base=0.05), 2),
         db=ayar.db,
+        username=ayar.username,
         password=ayar.password,
         decode_responses=True,
         socket_connect_timeout=ayar.connect_timeout_s,
         socket_timeout=ayar.socket_timeout_s,
         health_check_interval=10,
     )
+    if ayar.tls:
+        import ssl
+
+        ortak.update(
+            ssl=True,
+            ssl_ca_certs=ayar.tls_ca,
+            ssl_certfile=ayar.tls_sertifika,
+            ssl_keyfile=ayar.tls_anahtar,
+            ssl_cert_reqs=ssl.CERT_REQUIRED if ayar.tls_dogrulama else ssl.CERT_NONE,
+            ssl_check_hostname=ayar.tls_dogrulama,
+        )
     if ayar.sentinel:
         from redis.sentinel import Sentinel
 

@@ -5,7 +5,7 @@ description = "İHA telemetrisi için yedekli ve kesintisiz veri akışı (Redis
 readme = "README.md"
 requires-python = ">=3.10"
 license = { file = "LICENSE" }
-dependencies = ["redis>=4.5.0"]
+dependencies = ["redis>=5.0"]
 
 [project.optional-dependencies]
 arayuz = ["customtkinter>=5.2.0"]
