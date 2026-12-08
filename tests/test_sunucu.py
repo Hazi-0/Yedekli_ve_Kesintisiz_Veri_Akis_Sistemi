@@ -1,0 +1,159 @@
+import json
+import time
+
+import pytest
+
+from iha import config as cfg
+from iha import komut
+from iha.izleme import CEVRIMDISI, kume_durumu, olay_gecmisi
+from iha.sunucu import AKTIF, YEDEK, Sunucu
+
+
+def gonder(r, seq_baslangic, adet):
+    for seq in range(seq_baslangic, seq_baslangic + adet):
+        v = {"ts": float(seq), "seq": seq, "hiz": 200.0, "irtifa": 3000.0, "batarya": 80.0, "x": 39.5, "y": 32.5}
+        r.xadd(cfg.STREAM_TELEMETRI, {"veri": json.dumps(v)})
+
+
+def islenen_seqler(r):
+    return [json.loads(v["veri"])["seq"] for _, v in r.xrange(cfg.STREAM_ISLENMIS)]
+
+
+def tur(*sunucular, n=3):
+    for _ in range(n):
+        for s in sunucular:
+            s.adim()
+
+
+@pytest.fixture
+def ikili(ayarlar, fabrika):
+    s1 = Sunucu("sunucu-1", ayarlar, fabrika)
+    s2 = Sunucu("sunucu-2", ayarlar, fabrika)
+    yield s1, s2
+    s1.bitir.set()
+    s2.bitir.set()
+
+
+def test_tek_lider_secilir(ikili, r):
+    s1, s2 = ikili
+    tur(s1, s2)
+    roller = sorted([s1.rol, s2.rol])
+    assert roller == [AKTIF, YEDEK]
+    lider = s1 if s1.rol == AKTIF else s2
+    assert r.get(cfg.ANAHTAR_LIDER) == lider.id
+    d = kume_durumu(r)
+    assert d["lider"] == lider.id
+    assert {s.id for s in d["sunucular"]} == {"sunucu-1", "sunucu-2"}
+
+
+def test_lider_paketleri_isler_ve_onaylar(ikili, r):
+    s1, s2 = ikili
+    tur(s1, s2)
+    gonder(r, 1, 10)
+    tur(s1, s2)
+    assert islenen_seqler(r) == list(range(1, 11))
+    assert r.xpending(cfg.STREAM_TELEMETRI, cfg.TUKETICI_GRUBU)["pending"] == 0
+    assert r.get(cfg.ANAHTAR_SON_SEQ) == "10"
+    assert s1.islenen + s2.islenen == 10
+
+
+def test_lider_olunce_yedek_devralir_ve_paket_kaybolmaz(ikili, r, ayarlar):
+    s1, s2 = ikili
+    s1.adim()
+    assert s1.rol == AKTIF
+    s2.adim()
+    assert s2.rol == YEDEK
+    gonder(r, 1, 5)
+    s1.adim()
+    # s1 paketleri okur ama işleyemeden "çöker": onaylanmamış kalırlar
+    gonder(r, 6, 5)
+    r.xreadgroup(cfg.TUKETICI_GRUBU, "sunucu-1", {cfg.STREAM_TELEMETRI: ">"}, count=3)
+    assert r.xpending(cfg.STREAM_TELEMETRI, cfg.TUKETICI_GRUBU)["pending"] == 3
+    # s1 artık hiç adım atmıyor; kira süresi dolsun
+    time.sleep(ayarlar.failover.lider_kira_ms / 1000 + 0.1)
+    gonder(r, 11, 5)
+    tur(s2, n=4)
+    assert s2.rol == AKTIF
+    assert sorted(islenen_seqler(r)) == list(range(1, 16))
+    assert r.xpending(cfg.STREAM_TELEMETRI, cfg.TUKETICI_GRUBU)["pending"] == 0
+    turler = [o["tur"] for o in olay_gecmisi(r)]
+    assert "FAILOVER" in turler and "DEVRALMA" in turler
+    # Failover sonrası sahte "kayıp paket" alarmı olmamalı
+    assert s2.dedektor.kayip_paket == 0
+
+
+def test_eski_lider_geri_gelince_yedek_olur(ikili, r, ayarlar):
+    s1, s2 = ikili
+    s1.adim()
+    time.sleep(ayarlar.failover.lider_kira_ms / 1000 + 0.1)
+    tur(s2)
+    assert s2.rol == AKTIF
+    s1.adim()
+    assert s1.rol == YEDEK
+    assert r.get(cfg.ANAHTAR_LIDER) == "sunucu-2"
+
+
+def test_manuel_devret(ikili, r):
+    s1, s2 = ikili
+    tur(s1, s2)
+    lider, yedek = (s1, s2) if s1.rol == AKTIF else (s2, s1)
+    komut.devret(r)
+    tur(lider, yedek, n=4)
+    assert lider.rol == YEDEK and yedek.rol == AKTIF
+
+
+def test_duzgun_kapanis_aninda_devreder(ikili, r):
+    s1, s2 = ikili
+    tur(s1, s2)
+    lider, yedek = (s1, s2) if s1.rol == AKTIF else (s2, s1)
+    lider.kapat()
+    assert r.get(cfg.ANAHTAR_LIDER) is None
+    time.sleep(0.06)  # bir heartbeat aralığı
+    yedek.adim()
+    assert yedek.rol == AKTIF
+    d = kume_durumu(r)
+    durumlar = {s.id: s.rol for s in d["sunucular"]}
+    assert durumlar[lider.id] == CEVRIMDISI
+
+
+def test_bozuk_paket_kritik_olarak_islenir(ikili, r):
+    s1, s2 = ikili
+    tur(s1, s2)
+    r.xadd(cfg.STREAM_TELEMETRI, {"veri": "{bozuk"})
+    tur(s1, s2)
+    son = r.xrevrange(cfg.STREAM_ISLENMIS, count=1)[0][1]
+    sonuc = json.loads(son["sonuc"])
+    assert sonuc["seviye"] == "KRITIK" and sonuc["bulgular"][0]["kod"] == "FORMAT"
+
+
+def test_stop_ve_devam(r):
+    komut.acil_stop(r)
+    assert r.get(cfg.ANAHTAR_SISTEM_DURUMU) == "DURDURULDU"
+    komut.devam(r)
+    assert r.get(cfg.ANAHTAR_SISTEM_DURUMU) == "CALISIYOR"
+
+
+def test_saglik_ve_metrikler(ikili):
+    s1, s2 = ikili
+    tur(s1, s2)
+    assert s1.saglik()["redis_bagli"] is True
+    m = s1.metrikler()
+    assert 'iha_aktif{sunucu="sunucu-1"}' in m
+
+
+def test_saglik_http(ikili):
+    import urllib.request
+
+    from iha.sunucu import saglik_sunucusu_baslat
+
+    s1, _ = ikili
+    s1.adim()
+    httpd = saglik_sunucusu_baslat(s1, 0)
+    try:
+        port = httpd.server_address[1]
+        veri = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/saglik", timeout=2).read())
+        assert veri["id"] == "sunucu-1"
+        metrik = urllib.request.urlopen(f"http://127.0.0.1:{port}/metrikler", timeout=2).read().decode()
+        assert "iha_islenen_paket_toplam" in metrik
+    finally:
+        httpd.shutdown()

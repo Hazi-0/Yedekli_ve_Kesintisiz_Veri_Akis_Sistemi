@@ -1,0 +1,28 @@
+[project]
+name = "iha-yedekli-veri-akisi"
+version = "2.0.0"
+description = "İHA telemetrisi için yedekli ve kesintisiz veri akışı (Redis Streams, aktif/yedek failover, anomali tespiti)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+dependencies = ["redis>=4.5.0"]
+
+[project.optional-dependencies]
+arayuz = ["customtkinter>=5.2.0"]
+dev = ["pytest>=7", "fakeredis>=2.20", "ruff>=0.5"]
+
+[project.scripts]
+iha = "iha.__main__:main"
+
+[tool.setuptools]
+packages = ["iha"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

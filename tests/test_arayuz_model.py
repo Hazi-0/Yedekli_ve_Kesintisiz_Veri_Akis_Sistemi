@@ -1,0 +1,99 @@
+import queue
+
+from iha.arayuz_model import (
+    MOD_BAGLANTI_YOK,
+    MOD_DEGRADE,
+    MOD_DURDURULDU,
+    MOD_NORMAL,
+    MOD_YEDEKSIZ,
+    ArayuzModeli,
+    RedisDinleyici,
+)
+from iha.izleme import CEVRIMDISI, SunucuDurumu
+
+
+def paket(seq, **kw):
+    v = {"ts": float(seq), "seq": seq, "hiz": 200.0, "irtifa": 3000.0, "batarya": 80.0, "x": 39.5, "y": 32.5}
+    v.update(kw)
+    return v
+
+
+def kume(*roller, lider="sunucu-1", sistem="CALISIYOR"):
+    return {
+        "lider": lider,
+        "sistem": sistem,
+        "sunucular": [SunucuDurumu(id=f"sunucu-{i + 1}", rol=r) for i, r in enumerate(roller)],
+    }
+
+
+def test_modlar():
+    m = ArayuzModeli()
+    assert m.mod(100) == MOD_BAGLANTI_YOK
+    m.isle("baglanti", (True, "Bağlı"))
+    m.isle("kume", kume("AKTIF", "YEDEK"))
+    m.isle("islenmis", {"veri": paket(1), "bulgular": [], "seviye": "NORMAL", "sunucu": "sunucu-1"}, 100)
+    assert m.mod(100.5) == MOD_NORMAL
+    m.isle("kume", kume("AKTIF", CEVRIMDISI))
+    assert m.mod(100.5) == MOD_YEDEKSIZ
+    m.isle("kume", kume(CEVRIMDISI, CEVRIMDISI, lider=None))
+    assert m.mod(100.5) == MOD_DEGRADE
+    m.isle("kume", kume("AKTIF", "YEDEK", sistem="DURDURULDU"))
+    assert m.mod(100.5) == MOD_DURDURULDU
+
+
+def test_sunucu_yokken_arayuz_ham_veriyi_kendisi_isler():
+    m = ArayuzModeli()
+    m.isle("baglanti", (True, "Bağlı"))
+    m.isle("kume", kume("AKTIF", "YEDEK"))
+    m.isle("islenmis", {"veri": paket(1), "bulgular": [], "seviye": "NORMAL", "sunucu": "sunucu-1"}, 100)
+    # Sunucu çalışırken gelen ham veri yok sayılır
+    m.isle("ham", paket(2), 100.5)
+    assert m.son_veri["seq"] == 1
+    # 3 saniyeden uzun işlenmiş veri gelmezse yerel moda geçilir
+    m.isle("ham", paket(3), 105)
+    m.isle("ham", paket(4, hiz=400.0), 106)
+    assert m.son_veri["seq"] == 4
+    assert m.isleyen.startswith("ARAYÜZ")
+    assert any(b["kod"] == "HIZ_SINIR" for b in m.son_bulgular)
+    assert m.mod(106.1) == MOD_DEGRADE
+
+
+def test_gecmis_ve_kayit_dinleyicisi():
+    m = ArayuzModeli()
+    alinan = []
+    m.kayit_dinleyicileri.append(alinan.append)
+    for i in range(1, 6):
+        m.isle("islenmis", {"veri": paket(i, hiz=200.0 + i), "bulgular": [], "seviye": "NORMAL"}, float(i))
+    assert list(m.gecmis["hiz"]) == [201.0, 202.0, 203.0, 204.0, 205.0]
+    assert len(alinan) == 5 and m.paket == 5
+
+
+def test_olay_sayaci():
+    m = ArayuzModeli()
+    for i in range(400):
+        m.isle("olay", {"tur": "X", "mesaj": str(i)})
+    assert m.olay_sayaci == 400 and len(m.olaylar) == 300
+
+
+def test_redis_dinleyici_kuyruga_aktarir(ayarlar, fabrika, r):
+    import json
+    import time
+
+    from iha import config as cfg
+
+    q = queue.Queue()
+    d = RedisDinleyici(q, ayarlar, redis_fabrika=fabrika, kume_periyodu_s=0.05)
+    d.start()
+    try:
+        turler = set()
+        bitis = time.time() + 3
+        while time.time() < bitis and not {"baglanti", "kume", "ham"} <= turler:
+            r.publish(cfg.KANAL_TELEMETRI, json.dumps(paket(1)))
+            try:
+                while True:
+                    turler.add(q.get(timeout=0.05)[0])
+            except queue.Empty:
+                pass
+        assert {"baglanti", "kume", "ham"} <= turler
+    finally:
+        d.bitir.set()

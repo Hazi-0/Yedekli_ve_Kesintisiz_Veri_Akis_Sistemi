@@ -1,0 +1,58 @@
+# Tüm arka uç tek komutla: docker compose up --build
+# Arayüz masaüstü uygulaması olduğu için konteyner dışında çalıştırılır:
+#   python arayuz.py   (Redis 127.0.0.1:6379'a yönlendirildi)
+#
+# Failover denemesi:  docker compose kill sunucu-1   (sunucu-2 birkaç saniyede devralır)
+# Durum izleme:       docker compose run --rm izle          (canlı tablo)
+# Olay geçmişi:       docker compose run --rm izle izle --olaylar 20
+
+x-iha: &iha
+  build: .
+  restart: unless-stopped
+  depends_on:
+    redis:
+      condition: service_healthy
+  environment:
+    IHA_REDIS_HOST: redis
+    IHA_LOG_JSON: "0"
+
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    ports: ["6379:6379"]
+    volumes: ["redis-veri:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  sunucu-1:
+    <<: *iha
+    command: ["sunucu", "--id", "sunucu-1", "--saglik-portu", "8081"]
+    ports: ["8081:8081"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/saglik', timeout=2)"]
+      interval: 5s
+
+  sunucu-2:
+    <<: *iha
+    command: ["sunucu", "--id", "sunucu-2", "--saglik-portu", "8082"]
+    ports: ["8082:8082"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8082/saglik', timeout=2)"]
+      interval: 5s
+
+  simulator:
+    <<: *iha
+    command: ["simulator"]
+
+  izle:
+    <<: *iha
+    profiles: ["araclar"]
+    restart: "no"
+    command: ["izle"]
+
+volumes:
+  redis-veri:

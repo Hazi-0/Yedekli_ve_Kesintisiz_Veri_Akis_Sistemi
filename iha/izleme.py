@@ -1,0 +1,136 @@
+"""Küme durumu okuma ve terminal tabanlı izleme aracı."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from dataclasses import dataclass
+from typing import Any
+
+from . import config as cfg
+from .redis_baglanti import redis_baglan_bekle
+from .sunucu import OLAY_GECMISI
+
+CEVRIMDISI = "CEVRIMDISI"
+
+
+@dataclass
+class SunucuDurumu:
+    id: str
+    rol: str
+    islenen: int = 0
+    anomali: int = 0
+    kayip: int = 0
+    son_seq: int = -1
+    gecikme_s: float = 0.0
+    host: str = ""
+
+    @property
+    def cevrimici(self) -> bool:
+        return self.rol != CEVRIMDISI
+
+
+def kume_durumu(r: Any) -> dict[str, Any]:
+    """Lider, sunucuların durumu ve akış istatistiklerini tek sözlükte döner."""
+    simdi = time.time()
+    idler = sorted(r.smembers(cfg.ANAHTAR_SUNUCU_KUMESI) or [])
+    pipe = r.pipeline(transaction=False)
+    for sid in idler:
+        pipe.hgetall(cfg.ANAHTAR_SUNUCU_ONEK + sid)
+    pipe.get(cfg.ANAHTAR_LIDER)
+    pipe.pttl(cfg.ANAHTAR_LIDER)
+    pipe.get(cfg.ANAHTAR_SON_SEQ)
+    pipe.get(cfg.ANAHTAR_SISTEM_DURUMU)
+    sonuc = pipe.execute()
+    hb_listesi, (lider, kira_ms, son_seq, sistem) = sonuc[: len(idler)], sonuc[len(idler) :]
+
+    sunucular = []
+    for sid, hb in zip(idler, hb_listesi, strict=True):
+        if not hb:
+            sunucular.append(SunucuDurumu(id=sid, rol=CEVRIMDISI))
+            continue
+        sunucular.append(
+            SunucuDurumu(
+                id=sid,
+                rol=hb.get("rol", "?"),
+                islenen=int(float(hb.get("islenen", 0))),
+                anomali=int(float(hb.get("anomali", 0))),
+                kayip=int(float(hb.get("kayip", 0))),
+                son_seq=int(float(hb.get("son_seq", -1))),
+                gecikme_s=round(simdi - float(hb.get("zaman", simdi)), 2),
+                host=hb.get("host", ""),
+            )
+        )
+
+    bekleyen = 0
+    try:
+        bekleyen = int(r.xpending(cfg.STREAM_TELEMETRI, cfg.TUKETICI_GRUBU).get("pending", 0))
+    except Exception:  # noqa: BLE001
+        pass
+    gecikme = None
+    try:
+        for g in r.xinfo_groups(cfg.STREAM_TELEMETRI):
+            if g.get("name") == cfg.TUKETICI_GRUBU:
+                gecikme = g.get("lag")
+    except Exception:  # noqa: BLE001
+        pass
+
+    return {
+        "lider": lider,
+        "kira_kalan_ms": kira_ms if kira_ms and kira_ms > 0 else 0,
+        "son_seq": int(son_seq) if son_seq is not None else None,
+        "sistem": sistem or "CALISIYOR",
+        "sunucular": sunucular,
+        "bekleyen": bekleyen,
+        "okunmamis": gecikme,
+    }
+
+
+def olay_gecmisi(r: Any, adet: int = 50) -> list[dict[str, Any]]:
+    out = []
+    for ham in r.lrange(OLAY_GECMISI, 0, adet - 1) or []:
+        try:
+            out.append(json.loads(ham))
+        except (json.JSONDecodeError, TypeError):
+            continue
+    return list(reversed(out))
+
+
+def _yazdir(d: dict[str, Any]) -> None:
+    print("\033[2J\033[H", end="")
+    print(f"İHA Yedekli Veri Akışı — {time.strftime('%H:%M:%S')}   sistem: {d['sistem']}")
+    print(f"Lider: {d['lider'] or 'YOK!'}  (kira {d['kira_kalan_ms']} ms)   son seq: {d['son_seq']}")
+    print(f"Onay bekleyen: {d['bekleyen']}   okunmamış: {d['okunmamis']}")
+    print()
+    print(f"{'SUNUCU':<22}{'ROL':<12}{'İŞLENEN':>9}{'ANOMALİ':>9}{'KAYIP':>7}{'SON SEQ':>9}{'HB(s)':>7}")
+    for s in d["sunucular"]:
+        print(f"{s.id:<22}{s.rol:<12}{s.islenen:>9}{s.anomali:>9}{s.kayip:>7}{s.son_seq:>9}{s.gecikme_s:>7}")
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(description="Küme durumunu terminalde izle")
+    p.add_argument("--json", action="store_true", help="Bir kez JSON yazdır ve çık")
+    p.add_argument("--olaylar", type=int, default=0, help="Son N olayı yazdır ve çık")
+    a = p.parse_args(argv)
+    ayarlar = cfg.Ayarlar()
+    r = redis_baglan_bekle(ayarlar.redis)
+    if a.olaylar:
+        for o in olay_gecmisi(r, a.olaylar):
+            print(time.strftime("%H:%M:%S", time.localtime(o["zaman"])), o["tur"], o["mesaj"])
+        return
+    if a.json:
+        d = kume_durumu(r)
+        d["sunucular"] = [s.__dict__ for s in d["sunucular"]]
+        print(json.dumps(d, ensure_ascii=False, indent=2))
+        return
+    try:
+        while True:
+            _yazdir(kume_durumu(r))
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
