@@ -16,12 +16,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import config as cfg
-from .anomali import KRITIK, UYARI, AnomaliDedektoru
+from .anomali import KRITIK, UYARI, CokluDedektor
 from .redis_baglanti import redis_baglan
+from .telemetri import iha_kimligi
 
 log = logging.getLogger("iha.arayuz")
 
 GECMIS_UZUNLUK = 180
+ROTA_UZUNLUK = 900
 DEGRADE_ESIK_S = 3.0  # bu kadar süre işlenmiş veri gelmezse yerel moda geç
 
 MOD_NORMAL = "NORMAL"
@@ -31,27 +33,83 @@ MOD_BAGLANTI_YOK = "BAĞLANTI YOK"
 MOD_DURDURULDU = "DURDURULDU"
 
 
+def _dogal_sira(ad: str) -> tuple[str, int]:
+    """'IHA-10', 'IHA-2'den sonra gelsin."""
+    onek, _, sayi = ad.rpartition("-")
+    return (onek, int(sayi)) if sayi.isdigit() else (ad, 0)
+
+
+def _gecmis_olustur() -> dict[str, collections.deque]:
+    return {k: collections.deque(maxlen=GECMIS_UZUNLUK) for k in ("hiz", "irtifa", "batarya")}
+
+
 @dataclass
-class ArayuzModeli:
+class IhaDurumu:
+    """Tek bir İHA'nın arayüzde gösterilen durumu."""
+
+    iha_id: str
     son_veri: dict[str, Any] = field(default_factory=dict)
     son_seviye: str = "NORMAL"
     son_bulgular: list[dict[str, str]] = field(default_factory=list)
     isleyen: str = ""
+    gecmis: dict[str, collections.deque] = field(default_factory=_gecmis_olustur)
+    rota: collections.deque = field(default_factory=lambda: collections.deque(maxlen=ROTA_UZUNLUK))
+    paket: int = 0
+    anomali: int = 0
+    son_zaman: float = 0.0
+
+
+@dataclass
+class ArayuzModeli:
     son_islenmis_zaman: float = 0.0
     son_ham_zaman: float = 0.0
     kume: dict[str, Any] = field(default_factory=dict)
     olaylar: collections.deque = field(default_factory=lambda: collections.deque(maxlen=300))
-    gecmis: dict[str, collections.deque] = field(
-        default_factory=lambda: {k: collections.deque(maxlen=GECMIS_UZUNLUK) for k in ("hiz", "irtifa", "batarya")}
-    )
+    ihalar: dict[str, IhaDurumu] = field(default_factory=dict)
+    secili_iha: str | None = None
+    secili_paket: int = 0  # seçili İHA'dan gelen paket sayacı (uyarı tetiklemek için)
     olay_sayaci: int = 0
     paket: int = 0
     anomali: int = 0
     kritik: int = 0
     bagli: bool = False
     baglanti_mesaji: str = "Bağlantı kuruluyor..."
-    yerel_dedektor: AnomaliDedektoru = field(default_factory=AnomaliDedektoru)
+    yerel_dedektor: CokluDedektor = field(default_factory=CokluDedektor)
     kayit_dinleyicileri: list[Callable[[dict[str, Any]], None]] = field(default_factory=list)
+
+    # --- seçili İHA'ya kısayollar --------------------------------------------
+    @property
+    def secili(self) -> IhaDurumu:
+        if self.secili_iha and self.secili_iha in self.ihalar:
+            return self.ihalar[self.secili_iha]
+        return IhaDurumu(iha_id=self.secili_iha or "-")
+
+    @property
+    def son_veri(self) -> dict[str, Any]:
+        return self.secili.son_veri
+
+    @property
+    def son_bulgular(self) -> list[dict[str, str]]:
+        return self.secili.son_bulgular
+
+    @property
+    def son_seviye(self) -> str:
+        return self.secili.son_seviye
+
+    @property
+    def isleyen(self) -> str:
+        return self.secili.isleyen
+
+    @property
+    def gecmis(self) -> dict[str, collections.deque]:
+        return self.secili.gecmis
+
+    def iha_listesi(self) -> list[str]:
+        return sorted(self.ihalar, key=_dogal_sira)
+
+    def iha_sec(self, iha_id: str) -> None:
+        if iha_id in self.ihalar:
+            self.secili_iha = iha_id
 
     # --- olay işleme ---------------------------------------------------------
     def isle(self, tur: str, veri: Any, simdi: float | None = None) -> None:
@@ -84,20 +142,35 @@ class ArayuzModeli:
             self.son_islenmis_zaman = simdi
             # Sunucular dönünce yerel dedektör sonraki degrade için sıfırdan başlasın
             self.yerel_dedektor.sifirla()
-        self.son_veri = veri
-        self.son_bulgular = list(sonuc.get("bulgular") or [])
-        self.son_seviye = sonuc.get("seviye", "NORMAL")
-        self.isleyen = sonuc.get("sunucu", "")
+        iha_id = sonuc.get("iha_id") or iha_kimligi(veri)
+        durum = self.ihalar.get(iha_id)
+        if durum is None:
+            durum = self.ihalar[iha_id] = IhaDurumu(iha_id=iha_id)
+        if self.secili_iha is None:
+            self.secili_iha = iha_id
+        durum.son_veri = veri
+        durum.son_bulgular = list(sonuc.get("bulgular") or [])
+        durum.son_seviye = sonuc.get("seviye", "NORMAL")
+        durum.isleyen = sonuc.get("sunucu", "")
+        durum.son_zaman = simdi
+        durum.paket += 1
         self.paket += 1
-        if self.son_bulgular:
+        if durum.son_bulgular:
+            durum.anomali += 1
             self.anomali += 1
-        if self.son_seviye == KRITIK:
+        if durum.son_seviye == KRITIK:
             self.kritik += 1
-        for k, d in self.gecmis.items():
+        if iha_id == self.secili_iha:
+            self.secili_paket += 1
+        for k, d in durum.gecmis.items():
             try:
                 d.append(float(veri[k]))
             except (KeyError, TypeError, ValueError):
                 pass
+        try:
+            durum.rota.append((float(veri["x"]), float(veri["y"]), bool(durum.son_bulgular)))
+        except (KeyError, TypeError, ValueError):
+            pass
         for dinleyici in self.kayit_dinleyicileri:
             try:
                 dinleyici(sonuc)

@@ -71,6 +71,8 @@ def telemetri_uret(
     rng: random.Random | None = None,
     anomali_periyodu: int = 30,
     t: float | None = None,
+    iha_id: str = tm.VARSAYILAN_IHA,
+    anomali_kaydirma: int = 0,
 ) -> dict[str, Any]:
     """Bir adım telemetri üretir; ``anomali_periyodu`` pakette bir anomali enjekte eder."""
     rng = rng or random
@@ -98,7 +100,7 @@ def telemetri_uret(
 
     anomali = False
     anomali_nedeni = ""
-    if anomali_periyodu > 0 and seq % anomali_periyodu == 0:
+    if anomali_periyodu > 0 and (seq + anomali_kaydirma) % anomali_periyodu == 0:
         anomali = True
         secim = rng.choice(ANOMALI_TURLERI)
         if secim == "asiri_ivme":
@@ -116,6 +118,7 @@ def telemetri_uret(
             anomali_nedeni = "Batarya değeri beklenmedik düşüş"
 
     return {
+        "iha_id": iha_id,
         "ts": t,
         "seq": seq,
         "hiz": round(st.hiz, 2),
@@ -227,24 +230,39 @@ class AcilDurumDinleyici(threading.Thread):
                 self.bitir.wait(1.0)
 
 
+@dataclass
+class Ucak:
+    iha_id: str
+    durum: UcusDurumu
+    seq: int = 0
+    kaydirma: int = 0
+
+
+def filo_olustur(sayi: int, rng: random.Random, onek: str = "IHA") -> list[Ucak]:
+    sayi = max(1, sayi)
+    return [Ucak(iha_id=f"{onek}-{i + 1}", durum=baslangic_durumu(rng), kaydirma=(i * 7) % 30) for i in range(sayi)]
+
+
 def calistir(
     ayarlar: cfg.Ayarlar,
     adet: int = 0,
     seed: int | None = None,
     stop_cikis: bool = False,
     bitir: threading.Event | None = None,
+    iha_sayisi: int = 1,
 ) -> Yayinci:
+    """Simülasyonu çalıştırır. ``adet`` her İHA için gönderilecek paket sayısıdır."""
     rng = random.Random(seed)
     bitir = bitir or threading.Event()
     durduruldu = threading.Event()
     AcilDurumDinleyici(ayarlar, durduruldu, bitir).start()
 
     yayinci = Yayinci(ayarlar)
-    st = baslangic_durumu(rng)
-    seq = 0
+    filo = filo_olustur(iha_sayisi, rng)
     dt = ayarlar.publish_periyodu_s
     log.info(
-        "Simülatör başladı: stream=%s kanal=%s periyot=%.2fs",
+        "Simülatör başladı: %d İHA, stream=%s kanal=%s periyot=%.2fs",
+        len(filo),
         cfg.STREAM_TELEMETRI,
         cfg.KANAL_TELEMETRI,
         dt,
@@ -259,21 +277,31 @@ def calistir(
             sonraki = time.monotonic()
             continue
 
-        seq += 1
-        paket = telemetri_uret(st, dt, seq, rng, ayarlar.anomali_periyodu)
-        ok = yayinci.gonder(paket)
-        flag = f" [ANOMALİ: {paket['anomali_nedeni']}]" if paket["anomali"] else ""
-        durum = "" if ok else f" (tamponda {len(yayinci.tampon)})"
-        log.info(
-            "seq=%d hız=%.1f km/sa irtifa=%.0f m batarya=%%%.1f%s%s",
-            seq,
-            paket["hiz"],
-            paket["irtifa"],
-            paket["batarya"],
-            flag,
-            durum,
-        )
-        if adet and seq >= adet:
+        for ucak in filo:
+            ucak.seq += 1
+            paket = telemetri_uret(
+                ucak.durum,
+                dt,
+                ucak.seq,
+                rng,
+                ayarlar.anomali_periyodu,
+                iha_id=ucak.iha_id,
+                anomali_kaydirma=ucak.kaydirma,
+            )
+            ok = yayinci.gonder(paket)
+            flag = f" [ANOMALİ: {paket['anomali_nedeni']}]" if paket["anomali"] else ""
+            durum = "" if ok else f" (tamponda {len(yayinci.tampon)})"
+            log.info(
+                "%s seq=%d hız=%.1f km/sa irtifa=%.0f m batarya=%%%.1f%s%s",
+                ucak.iha_id,
+                ucak.seq,
+                paket["hiz"],
+                paket["irtifa"],
+                paket["batarya"],
+                flag,
+                durum,
+            )
+        if adet and filo[0].seq >= adet:
             break
         sonraki += dt
         bitir.wait(max(0.0, sonraki - time.monotonic()))
@@ -287,6 +315,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--anomali-periyodu", type=int, help="Kaç pakette bir anomali (0=kapalı)")
     p.add_argument("--adet", type=int, default=0, help="Bu kadar paket gönderip çık (0=sonsuz)")
     p.add_argument("--seed", type=int, help="Tekrarlanabilir rastgelelik için tohum")
+    p.add_argument("--iha-sayisi", type=int, default=1, help="Aynı anda simüle edilecek İHA sayısı")
     p.add_argument("--stop-cikis", action="store_true", help="STOP alınca süreçten çık")
     a = p.parse_args(argv)
 
@@ -297,7 +326,7 @@ def main(argv: list[str] | None = None) -> None:
         ayarlar.anomali_periyodu = a.anomali_periyodu
     loglama_kur(ayarlar.log_seviyesi)
     try:
-        calistir(ayarlar, adet=a.adet, seed=a.seed, stop_cikis=a.stop_cikis)
+        calistir(ayarlar, adet=a.adet, seed=a.seed, stop_cikis=a.stop_cikis, iha_sayisi=a.iha_sayisi)
     except KeyboardInterrupt:
         log.info("Simülatör kapatıldı.")
 

@@ -149,6 +149,10 @@ class Uygulama(ctk.CTk):
         self.lbl_mod.pack(side="right", padx=4)
         self.lbl_lider = ctk.CTkLabel(ust, text="Lider: -", font=ctk.CTkFont(size=12))
         self.lbl_lider.pack(side="right", padx=12)
+        self.iha_secici = ctk.CTkOptionMenu(ust, values=["İHA bekleniyor"], width=150, command=self._iha_sec)
+        self.iha_secici.pack(side="right", padx=8)
+        ctk.CTkLabel(ust, text="İHA:", font=ctk.CTkFont(size=12)).pack(side="right")
+        self._iha_listesi: list[str] = []
 
         govde = ctk.CTkFrame(self, fg_color="transparent")
         govde.pack(fill="both", expand=True, padx=10, pady=10)
@@ -241,9 +245,9 @@ class Uygulama(ctk.CTk):
         try:
             for _ in range(500):
                 tur, veri = self.kuyruk.get_nowait()
-                onceki_bulgular = self.model.paket
+                onceki = self.model.secili_paket
                 self.model.isle(tur, veri, simdi)
-                if self.model.paket != onceki_bulgular and self.model.son_bulgular:
+                if self.model.secili_paket != onceki and self.model.son_bulgular:
                     self.uyari_until = simdi + UYARI_TUT_S
                     self._uyari_goster()
         except queue.Empty:
@@ -261,6 +265,12 @@ class Uygulama(ctk.CTk):
         mod = m.mod(simdi)
         self.lbl_mod.configure(text=mod, fg_color=RENK_MOD.get(mod, "#444"))
         self.lbl_lider.configure(text=f"Lider: {m.kume.get('lider') or 'YOK'}")
+        ihalar = m.iha_listesi()
+        if ihalar != self._iha_listesi:
+            self._iha_listesi = ihalar
+            self.iha_secici.configure(values=ihalar)
+            if m.secili_iha:
+                self.iha_secici.set(m.secili_iha)
 
         for key, lbl in self.degerler.items():
             if key in m.son_veri:
@@ -287,12 +297,20 @@ class Uygulama(ctk.CTk):
         kayit = f"\nKayıt: {self.kaydedici.satir} satır" if self.kaydedici else ""
         self.lbl_istat.configure(
             text=(
+                f"İzlenen İHA: {len(m.ihalar)}   Seçili: {m.secili_iha or '-'}\n"
                 f"Alınan paket: {m.paket}\nAnomalili: {m.anomali}  (kritik {m.kritik})\n"
                 f"Son seq (sunucu): {k.get('son_seq')}\nOnay bekleyen: {k.get('bekleyen', 0)}"
                 f"   Okunmamış: {k.get('okunmamis')}{kayit}"
             )
         )
         self.lbl_durum.configure(text=f"Redis: {m.baglanti_mesaji}")
+
+    def _iha_sec(self, iha_id: str) -> None:
+        self.model.iha_sec(iha_id)
+        self.lbl_uyari.configure(text="")
+        self.uyari_until = 0.0
+        for lbl in self.degerler.values():
+            lbl.configure(text="--")
 
     def _kartlari_guncelle(self) -> None:
         sunucular = self.model.kume.get("sunucular", [])

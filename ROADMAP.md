@@ -20,13 +20,18 @@
 - [x] GitHub Actions CI (Python 3.9 / 3.11 / 3.13, ruff)
 - [x] Dockerfile ve Docker Compose (Redis + 2 sunucu + simülatör)
 
+## Tamamlananlar (v2.1)
+
+- [x] Tam olarak bir kez işleme: sonuç + onay tek `MULTI/EXEC` içinde
+- [x] Fencing: eski liderin yazması `WATCH iha:lider` ile engelleniyor
+- [x] Birden fazla İHA: `iha_id`, İHA başına dedektör ve sıra takibi, arayüzde İHA seçimi
+- [x] İstatistiksel anomali tespiti (EWMA z-skoru)
+
 ## Sıradakiler
 
-- [ ] Tam olarak bir kez işleme: `iha:son_seq` ile idempotent sonuç yazımı (Lua betiği)
-- [ ] Birden fazla İHA: paketlere `iha_id`, sunucu başına bölümleme
+- [ ] Çok sayıda İHA'da yatay ölçekleme: İHA'ları sunucular arasında bölümleme
 - [ ] Harita görünümü (tkintermapview) ve uçuş rotası
 - [ ] Grafana panosu ve Prometheus yapılandırma örneği
 - [ ] TLS ve ACL ile Redis kimlik doğrulaması
-- [ ] İstatistiksel anomali tespiti (kayan pencere z-skoru / EWMA)
 - [ ] Web tabanlı arayüz (FastAPI + WebSocket) ile uzaktan izleme
 - [ ] Ağ gecikmesi ve paket kaybı enjekte eden kaos aracı

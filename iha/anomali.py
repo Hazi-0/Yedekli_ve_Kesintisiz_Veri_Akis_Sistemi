@@ -7,10 +7,17 @@ Katmanlar:
 4. Batarya davranışı: şarj olmadan artış ya da ani düşüş.
 5. Sıra numarası: kayıp paket (boşluk), tekrar eden veya sırası bozuk paket.
 6. Düşük batarya uyarıları.
+7. İstatistiksel: hız ve irtifa değişim hızının EWMA ortalama/varyansına göre
+   z-skoru. Sabit eşiklerin altında kalan ama uçuşun kendi davranışına göre
+   olağandışı olan değişimleri yakalar.
+
+Birden fazla İHA için :class:`CokluDedektor`, her ``iha_id`` için ayrı bir
+:class:`AnomaliDedektoru` tutar.
 """
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -35,6 +42,13 @@ class AnomaliProfili:
     kritik_batarya: float = 10.0
     min_dt: float = 0.2
     max_dt: float = 5.0
+    # İstatistiksel katman
+    ewma_alfa: float = 0.05
+    ewma_isinma: int = 30  # bu kadar örnekten önce z-skoru hesaplanmaz
+    z_esik: float = 7.0
+    # Varyans tabanı: çok sakin uçuşta küçük oynamaların alarm vermemesi için
+    min_std_hiz: float = 1.5  # (km/sa)/s
+    min_std_irtifa: float = 2.0  # m/s
 
 
 @dataclass
@@ -48,6 +62,29 @@ class Bulgu:
 
 
 @dataclass
+class Ewma:
+    """Üstel ağırlıklı hareketli ortalama ve varyans (çevrimiçi)."""
+
+    alfa: float
+    ortalama: float = 0.0
+    varyans: float = 0.0
+    n: int = 0
+
+    def z(self, x: float, min_std: float) -> float:
+        std = max(min_std, math.sqrt(self.varyans))
+        return (x - self.ortalama) / std
+
+    def guncelle(self, x: float) -> None:
+        if self.n == 0:
+            self.ortalama = x
+        else:
+            fark = x - self.ortalama
+            self.ortalama += self.alfa * fark
+            self.varyans = (1 - self.alfa) * (self.varyans + self.alfa * fark * fark)
+        self.n += 1
+
+
+@dataclass
 class AnomaliDedektoru:
     """Durumlu dedektör: önceki paketi hatırlar, her yeni pakette bulguları döner."""
 
@@ -58,10 +95,25 @@ class AnomaliDedektoru:
     tekrar_paket: int = 0
     toplam: int = 0
     anomalili: int = 0
+    istatistik_hiz: Ewma | None = None
+    istatistik_irtifa: Ewma | None = None
+
+    def __post_init__(self) -> None:
+        self._ewma_sifirla()
+
+    def _ewma_sifirla(self) -> None:
+        self.istatistik_hiz = Ewma(self.profil.ewma_alfa)
+        self.istatistik_irtifa = Ewma(self.profil.ewma_alfa)
 
     def sifirla(self) -> None:
         self.onceki = None
         self.son_seq = None
+        self._ewma_sifirla()
+
+    def durum_yukle(self, veri: dict[str, Any]) -> None:
+        """Başka bir sunucunun son işlediği paketten devam etmek için."""
+        self.onceki = tm.dogrula(veri)
+        self.son_seq = self.onceki["seq"]
 
     def kontrol(self, ham: Any) -> list[Bulgu]:
         try:
@@ -81,7 +133,9 @@ class AnomaliDedektoru:
 
         bulgular += self._sinir_kontrol(veri)
         if self.onceki is not None:
-            bulgular += self._degisim_kontrol(veri, self.onceki)
+            degisim = self._degisim_kontrol(veri, self.onceki)
+            bulgular += degisim
+            bulgular += self._istatistik_kontrol(veri, self.onceki, guncelle=not (degisim or bulgular))
         if veri.get("anomali"):
             neden = veri.get("anomali_nedeni") or "Kaynak anomali bildirdi"
             bulgular.append(Bulgu("KAYNAK", UYARI, f"Kaynak bildirimi: {neden}"))
@@ -152,6 +206,32 @@ class AnomaliDedektoru:
             out.append(Bulgu("KONUM_SICRAMA", UYARI, f"Konum sıçraması: {km:.2f} km / {dt:.1f}s"))
         return out
 
+    def _istatistik_kontrol(self, v: dict[str, Any], o: dict[str, Any], guncelle: bool) -> list[Bulgu]:
+        p = self.profil
+        dt = max(p.min_dt, min(p.max_dt, v["ts"] - o["ts"]))
+        out: list[Bulgu] = []
+        olcumler = (
+            ("hiz", self.istatistik_hiz, p.min_std_hiz, "Hız değişimi", "km/sa/s"),
+            ("irtifa", self.istatistik_irtifa, p.min_std_irtifa, "İrtifa değişimi", "m/s"),
+        )
+        for alan, ewma, min_std, ad, birim in olcumler:
+            assert ewma is not None
+            oran = (v[alan] - o[alan]) / dt
+            if ewma.n >= p.ewma_isinma:
+                z = ewma.z(oran, min_std)
+                if abs(z) > p.z_esik:
+                    out.append(
+                        Bulgu(
+                            f"{alan.upper()}_ISTATISTIK",
+                            UYARI,
+                            f"{ad} olağandışı: {oran:+.1f} {birim} (z={z:+.1f}, ort={ewma.ortalama:+.1f})",
+                        )
+                    )
+            # Anomalili örnekler istatistiği kirletmesin
+            if guncelle and not out:
+                ewma.guncelle(oran)
+        return out
+
     def istatistik(self) -> dict[str, int]:
         return {
             "toplam": self.toplam,
@@ -159,6 +239,50 @@ class AnomaliDedektoru:
             "kayip_paket": self.kayip_paket,
             "tekrar_paket": self.tekrar_paket,
         }
+
+
+@dataclass
+class CokluDedektor:
+    """Her İHA için ayrı dedektör tutar; arayüzü tek dedektörle uyumludur."""
+
+    profil: AnomaliProfili = field(default_factory=AnomaliProfili)
+    dedektorler: dict[str, AnomaliDedektoru] = field(default_factory=dict)
+    son_iha: str | None = None
+
+    def dedektor(self, iha_id: str) -> AnomaliDedektoru:
+        if iha_id not in self.dedektorler:
+            self.dedektorler[iha_id] = AnomaliDedektoru(profil=self.profil)
+        return self.dedektorler[iha_id]
+
+    def kontrol(self, ham: Any) -> list[Bulgu]:
+        iha_id = tm.iha_kimligi(ham)
+        self.son_iha = iha_id
+        return self.dedektor(iha_id).kontrol(ham)
+
+    def sifirla(self) -> None:
+        self.dedektorler.clear()
+        self.son_iha = None
+
+    def durum_yukle(self, veri: dict[str, Any]) -> None:
+        self.dedektor(tm.iha_kimligi(veri)).durum_yukle(veri)
+
+    @property
+    def kayip_paket(self) -> int:
+        return sum(d.kayip_paket for d in self.dedektorler.values())
+
+    @property
+    def son_seq(self) -> int | None:
+        if self.son_iha is None or self.son_iha not in self.dedektorler:
+            return None
+        return self.dedektorler[self.son_iha].son_seq
+
+    def istatistik(self) -> dict[str, int]:
+        toplam = {"toplam": 0, "anomalili": 0, "kayip_paket": 0, "tekrar_paket": 0}
+        for d in self.dedektorler.values():
+            for k, v in d.istatistik().items():
+                toplam[k] += v
+        toplam["iha_sayisi"] = len(self.dedektorler)
+        return toplam
 
 
 def anomali_kontrol(veri: dict, onceki: dict | None) -> tuple[bool, str]:

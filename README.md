@@ -9,9 +9,10 @@ Amaç, komuta-kontrol sistemlerinde verinin nasıl kesintisiz akması gerektiği
 ## Öne çıkanlar
 
 - **Gerçek aktif/yedek mimari:** Sunucular Redis'te süreli bir kilit (kira) için yarışır. Kilidi tutan AKTİF olur. Aktif sunucu ölürse kira dolar ve yedek birkaç saniye içinde devralır.
-- **Sıfır veri kaybı:** Telemetri Redis Stream'e yazılır ve tüketici grubu ile okunur. Paket ancak işlendikten sonra onaylanır (`XACK`). Ölen sunucunun yarım kalan paketleri yeni lider tarafından `XAUTOCLAIM` ile devralınır. `kill -9` ile yapılan kaos testi bunu doğrular.
+- **Sıfır veri kaybı, tam olarak bir kez işleme:** Telemetri Redis Stream'e yazılır ve tüketici grubu ile okunur. Sonuç ve onay (`XACK`) tek bir atomik işlemle yazılır. Ölen sunucunun yarım kalan paketleri yeni lider tarafından `XAUTOCLAIM` ile devralınır. Donmuş eski bir lider uyansa bile yazamaz (fencing). `kill -9` ile yapılan kaos testi bunu doğrular.
+- **Birden fazla İHA:** `--iha-sayisi 3` ile filo simülasyonu; her İHA ayrı izlenir, arayüzde menüden seçilir.
 - **Simülatör tarafında tampon:** Redis'e ulaşılamazsa paketler yerelde biriktirilir ve bağlantı dönünce sırasıyla gönderilir.
-- **Çok katmanlı anomali tespiti:** sınır kontrolü, değişim hızı, konum sıçraması (haversine), batarya davranışı, kayıp/tekrar/sırası bozuk paket, düşük batarya.
+- **Çok katmanlı anomali tespiti:** sınır kontrolü, değişim hızı, konum sıçraması (haversine), batarya davranışı, kayıp/tekrar/sırası bozuk paket, düşük batarya ve EWMA z-skoru ile istatistiksel tespit.
 - **Arayüz:** sunucuların gerçek rolleri, sistem modu (NORMAL / YEDEKSİZ / DEGRADE / DURDURULDU), canlı grafikler, olay günlüğü, onaylı acil STOP, failover tatbikatı, CSV uçuş kaydı. Hiç sunucu kalmasa bile arayüz ham veriyi kendisi doğrulamaya devam eder.
 - **Operasyon:** `/saglik` ve `/metrikler` (Prometheus) uç noktaları, Docker Compose, terminal izleme aracı, uçuş kaydını dışa aktarma ve yeniden oynatma, Redis Sentinel desteği.
 
@@ -69,7 +70,7 @@ Hepsi `python -m iha <komut>` ile de çalışır:
 
 | Komut | Ne yapar |
 |---|---|
-| `simulator [--periyot 0.5] [--anomali-periyodu 30] [--adet N] [--seed S] [--stop-cikis]` | Telemetri üretir |
+| `simulator [--iha-sayisi 3] [--periyot 0.5] [--anomali-periyodu 30] [--adet N] [--seed S] [--stop-cikis]` | Telemetri üretir |
 | `sunucu --id sunucu-1 [--saglik-portu 8081] [--kira-ms 3000]` | Aktif/yedek işleme sunucusu |
 | `arayuz` | Komuta-kontrol arayüzü |
 | `izle [--json] [--olaylar 20]` | Küme durumunu terminalde izler |
@@ -99,8 +100,9 @@ Tüm ayarlar ortam değişkenleriyle değiştirilebilir. Tam liste ve açıklama
 | Batarya | Şarj olmadan artış, saniyede %5'ten hızlı düşüş, %20 / %10 altı | UYARI / KRİTİK |
 | Sıra numarası | Kayıp paket (boşluk) | KRİTİK |
 | Sıra numarası | Tekrar eden veya sırası bozuk paket | UYARI |
+| İstatistiksel | Hız/irtifa değişiminin EWMA'ya göre z-skoru > 7 | UYARI |
 
-Simülatör 30 pakette bir bilerek anomali enjekte eder. Testler, normal uçuşta 400 paket boyunca hiç yanlış alarm üretilmediğini ve enjekte edilen anomalilerin yakalandığını doğrular.
+Simülatör 30 pakette bir bilerek anomali enjekte eder. Testler, normal uçuşta hiç yanlış alarm üretilmediğini, enjekte edilen anomalilerin yakalandığını ve istatistiksel katmanın sabit eşiklerin altında kalan ani değişimleri yakaladığını doğrular.
 
 ## Testler
 

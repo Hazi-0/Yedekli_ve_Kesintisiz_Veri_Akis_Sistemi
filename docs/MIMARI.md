@@ -22,9 +22,26 @@
 
 `tests/test_entegrasyon.py`, gerçek `redis-server` ile iki sunucu ve simülatör başlatır, aktif sunucuyu `SIGKILL` ile öldürür ve üretilen her sıra numarasının işlendiğini, bekleyen paket kalmadığını doğrular.
 
-## Teslim garantisi
+## Teslim garantisi: tam olarak bir kez
 
-Sistem **en az bir kez** (at-least-once) teslim sağlar. Çok nadir bir durumda (sonuç yazıldıktan sonra ama `XACK`'ten önce çöküş) bir paket iki kez işlenebilir; dedektör bunu `TEKRAR` olarak işaretler. Tam olarak bir kez işleme gerekirse `iha:son_seq` üzerinden idempotent yazma eklenebilir (bkz. ROADMAP).
+Bir grup paketin sonuçları, `iha:son_seq` güncellemesi ve `XACK` tek bir `MULTI/EXEC` işlemi içinde yazılır ve bu işlem `iha:lider` anahtarını `WATCH` eder:
+
+- Sunucu `EXEC`'ten önce ölürse hiçbir şey uygulanmaz. Paketler bekleyen listede kalır ve yeni lider onları bir kez işler. Sonuç yazılıp onay verilmemiş bir ara durum oluşamaz, dolayısıyla aynı paket iki kez işlenmez.
+- **Fencing (split-brain koruması):** Donmuş bir eski lider uyandığında kirası çoktan başkasına geçmiş olabilir. Yazmadan önce anahtarın hâlâ kendisinde olduğunu kontrol eder; bu arada anahtar değişirse `EXEC` iptal olur. Reddedilen yazmalar `iha_reddedilen_yazma_toplam` metriğinde görünür.
+
+Kaos testi bunu doğrular: iki İHA'nın paketleri işlenirken aktif sunucu `kill -9` ile öldürülür; her `(iha_id, seq)` çifti tam olarak bir kez işlenmiş olmalıdır.
+
+## Birden fazla İHA
+
+Her pakette `iha_id` alanı bulunur (yoksa `IHA-1` varsayılır, eski paketlerle uyumlu). Sunucu her İHA için ayrı bir anomali dedektörü tutar; sıra numarası boşlukları ve değişim hızları İHA bazında hesaplanır. Son işlenen sıra numaraları `iha:son_seq_iha` hash'inde tutulur. Yeni lider, `iha:islenmis` Stream'inin son kayıtlarından her İHA'nın kaldığı yeri geri yükler.
+
+Simülatör: `python -m iha simulator --iha-sayisi 3`. Arayüzde sağ üstteki menüden izlenecek İHA seçilir.
+
+## İstatistiksel anomali katmanı
+
+Sabit eşiklerin yanında, hız ve irtifa değişim hızı için üstel ağırlıklı hareketli ortalama ve varyans (EWMA, α=0.05) tutulur. 30 örneklik ısınmadan sonra z-skoru 7'yi aşan değişim `HIZ_ISTATISTIK` / `IRTIFA_ISTATISTIK` uyarısı üretir. Anomalili örnekler istatistiğe katılmaz.
+
+Ölçümler (simülatör, 40 farklı tohum × 1000 paket): normal uçuşta sıfır yanlış alarm. 25 (km/sa)/s sabit eşiğinin altında kalan +20 km/sa'lik ani hız değişimini 40 denemenin 40'ında yakaladı. İrtifada tırmanış hızı uçuş boyunca doğal olarak çok değiştiği için bu katman irtifada daha az duyarlıdır; orada sabit eşikler esas korumadır.
 
 ## Redis'in kendisi
 
@@ -53,5 +70,6 @@ Tek Redis düğümü tek hata noktasıdır. `IHA_REDIS_SENTINEL` ayarlanırsa t�
 | `acil_durum` | Pub/Sub | `STOP` / `DEVAM` |
 | `iha_komut` | Pub/Sub | `DEVRET` veya `DEVRET:<id>` |
 | `iha:lider` | String (TTL) | Aktif sunucu id'si |
+| `iha:son_seq_iha` | Hash | İHA başına son işlenen seq |
 | `iha:sunucu:<id>` | Hash (TTL) | Heartbeat ve sayaçlar |
 | `iha:sistem_durumu` | String | `CALISIYOR` / `DURDURULDU` |

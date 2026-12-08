@@ -157,3 +157,68 @@ def test_saglik_http(ikili):
         assert "iha_islenen_paket_toplam" in metrik
     finally:
         httpd.shutdown()
+
+
+def gonder_iha(r, iha_id, seq_baslangic, adet):
+    for seq in range(seq_baslangic, seq_baslangic + adet):
+        v = {
+            "iha_id": iha_id,
+            "ts": float(seq),
+            "seq": seq,
+            "hiz": 200.0,
+            "irtifa": 3000.0,
+            "batarya": 80.0,
+            "x": 39.5,
+            "y": 32.5,
+        }
+        r.xadd(cfg.STREAM_TELEMETRI, {"veri": json.dumps(v)})
+
+
+def test_eski_lider_yazamaz_fencing(ikili, r):
+    s1, s2 = ikili
+    s1.adim()
+    assert s1.rol == AKTIF
+    gonder(r, 1, 5)
+    mesajlar = r.xreadgroup(cfg.TUKETICI_GRUBU, "sunucu-1", {cfg.STREAM_TELEMETRI: ">"}, count=5)[0][1]
+    # s1 "donmuşken" kirası doldu ve s2 lider oldu
+    r.set(cfg.ANAHTAR_LIDER, "sunucu-2")
+    assert s1._isle(mesajlar) is False
+    assert s1.rol == YEDEK
+    assert r.xlen(cfg.STREAM_ISLENMIS) == 0
+    assert r.xpending(cfg.STREAM_TELEMETRI, cfg.TUKETICI_GRUBU)["pending"] == 5
+
+
+def test_failover_sonrasi_tekrar_islenen_paket_yok(ikili, r, ayarlar):
+    s1, s2 = ikili
+    s1.adim()
+    s2.adim()
+    gonder(r, 1, 10)
+    s1.adim()
+    gonder(r, 11, 10)
+    r.xreadgroup(cfg.TUKETICI_GRUBU, "sunucu-1", {cfg.STREAM_TELEMETRI: ">"}, count=4)
+    time.sleep(ayarlar.failover.lider_kira_ms / 1000 + 0.1)
+    tur(s2, n=4)
+    # eski lider geri gelir, yazmaya çalışsa bile reddedilir
+    tur(s1, s2, n=3)
+    seqler = islenen_seqler(r)
+    assert sorted(seqler) == list(range(1, 21))
+    assert len(seqler) == len(set(seqler))
+
+
+def test_coklu_iha_failoverda_durum_korunur(ikili, r, ayarlar):
+    s1, s2 = ikili
+    s1.adim()
+    s2.adim()
+    for seq in range(1, 6):
+        for iha in ("IHA-1", "IHA-2"):
+            gonder_iha(r, iha, seq, 1)
+    s1.adim()
+    time.sleep(ayarlar.failover.lider_kira_ms / 1000 + 0.1)
+    for seq in range(6, 9):
+        for iha in ("IHA-1", "IHA-2"):
+            gonder_iha(r, iha, seq, 1)
+    tur(s2, n=4)
+    assert s2.rol == AKTIF
+    assert s2.dedektor.kayip_paket == 0
+    assert r.hgetall(cfg.ANAHTAR_SON_SEQ_IHA) == {"IHA-1": "8", "IHA-2": "8"}
+    assert kume_durumu(r)["ihalar"] == {"IHA-1": 8, "IHA-2": 8}

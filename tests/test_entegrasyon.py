@@ -84,7 +84,7 @@ def test_kill9_failover_veri_kaybi_yok(redis_sunucu):
     try:
         assert bekle(lambda: r.get("iha:lider") is not None)
         ADET = 120
-        sim = baslat(port, "simulator", "--periyot", "0.05", "--adet", str(ADET), "--seed", "7")
+        sim = baslat(port, "simulator", "--periyot", "0.05", "--adet", str(ADET), "--seed", "7", "--iha-sayisi", "2")
         surecler["simulator"] = sim
 
         assert bekle(lambda: r.xlen("iha:islenmis") >= 30)
@@ -96,11 +96,14 @@ def test_kill9_failover_veri_kaybi_yok(redis_sunucu):
         assert bekle(lambda: r.get("iha:lider") == yedek), "yedek devralmadı"
         sim.wait(30)
 
-        def tamam():
-            seqler = {json.loads(v["veri"])["seq"] for _, v in r.xrange("iha:islenmis")}
-            return seqler == set(range(1, ADET + 1))
+        beklenen = {(iha, s) for iha in ("IHA-1", "IHA-2") for s in range(1, ADET + 1)}
 
-        assert bekle(tamam, 20), "bazı paketler işlenmedi"
+        def islenenler():
+            return [(v["iha_id"], v["seq"]) for v in (json.loads(x["veri"]) for _, x in r.xrange("iha:islenmis"))]
+
+        assert bekle(lambda: set(islenenler()) == beklenen, 20), "bazı paketler işlenmedi"
+        # tam olarak bir kez: hiçbir paket iki kez işlenmemeli
+        assert len(islenenler()) == len(beklenen)
         assert r.xpending("iha:telemetri", "isleyiciler")["pending"] == 0
         olaylar = [json.loads(o)["tur"] for o in r.lrange("iha:olay_gecmisi", 0, -1)]
         assert "FAILOVER" in olaylar

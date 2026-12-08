@@ -18,6 +18,7 @@ from .redis_baglanti import redis_baglan_bekle
 log = logging.getLogger("iha.kayit")
 
 ALANLAR = [
+    "iha_id",
     "ts",
     "seq",
     "hiz",
@@ -96,6 +97,7 @@ def tekrar_oynat(r: Any, yol: str | Path, hiz_carpani: float = 1.0, simdiki_zama
                     **{k: s[k] for k in tm.ZORUNLU_ALANLAR},
                     "anomali": s.get("anomali") in ("True", "true", "1"),
                     "anomali_nedeni": s.get("anomali_nedeni", ""),
+                    "iha_id": s.get("iha_id") or tm.VARSAYILAN_IHA,
                 }
             )
         except (tm.TelemetriHatasi, KeyError) as e:

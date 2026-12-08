@@ -97,3 +97,22 @@ def test_redis_dinleyici_kuyruga_aktarir(ayarlar, fabrika, r):
         assert {"baglanti", "kume", "ham"} <= turler
     finally:
         d.bitir.set()
+
+
+def test_coklu_iha_secimi():
+    m = ArayuzModeli()
+    for seq in range(1, 4):
+        for iha in ("IHA-2", "IHA-10", "IHA-1"):
+            m.isle(
+                "islenmis",
+                {"veri": paket(seq, iha_id=iha, hiz=200.0 + seq), "bulgular": [], "seviye": "NORMAL", "iha_id": iha},
+                float(seq),
+            )
+    assert m.iha_listesi() == ["IHA-1", "IHA-2", "IHA-10"]
+    assert m.secili_iha == "IHA-2"  # ilk gelen
+    assert m.secili_paket == 3 and m.paket == 9
+    m.iha_sec("IHA-10")
+    assert m.son_veri["iha_id"] == "IHA-10"
+    assert len(m.secili.rota) == 3
+    m.iha_sec("YOK")
+    assert m.secili_iha == "IHA-10"

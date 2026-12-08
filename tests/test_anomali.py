@@ -93,3 +93,41 @@ def test_geriye_uyumlu_fonksiyon():
     assert anomali_kontrol(paket(2, hiz=200.0), paket(1)) == (False, "")
     var, neden = anomali_kontrol(paket(2, hiz=270.0), paket(1))
     assert var and "Hız" in neden
+
+
+def test_istatistik_katmani_sabit_esiklerin_kacirdigini_yakalar():
+    rng = random.Random(5)
+    st = baslangic_durumu(rng, t0=0.0)
+    st.batarya = 100.0
+    d = AnomaliDedektoru()
+    for seq in range(1, 150):
+        p = telemetri_uret(st, 1.0, seq, rng, anomali_periyodu=0, t=float(seq))
+        if seq == 120:
+            p["hiz"] += 20.0  # 25 (km/sa)/s sabit eşiğinin altında
+        b = kodlar(d.kontrol(p))
+        if seq == 120:
+            assert "HIZ_ISTATISTIK" in b
+            assert "HIZ_SICRAMA" not in b
+
+
+def test_istatistik_katmani_normal_ucusta_sessiz():
+    for seed in range(10):
+        rng = random.Random(seed)
+        st = baslangic_durumu(rng, t0=0.0)
+        st.batarya = 100.0
+        d = AnomaliDedektoru()
+        for seq in range(1, 1001):
+            b = d.kontrol(telemetri_uret(st, 1.0, seq, rng, anomali_periyodu=0, t=float(seq)))
+            assert not [x for x in b if x.kod.endswith("ISTATISTIK")], (seed, seq, b)
+
+
+def test_coklu_dedektor_ihalari_ayri_izler():
+    from iha.anomali import CokluDedektor
+
+    d = CokluDedektor()
+    for seq in range(1, 6):
+        for iha in ("IHA-1", "IHA-2", "IHA-3"):
+            assert d.kontrol(paket(seq, iha_id=iha)) == [], (iha, seq)
+    assert "KAYIP" in kodlar(d.kontrol(paket(8, iha_id="IHA-2")))
+    assert d.istatistik()["iha_sayisi"] == 3
+    assert d.kayip_paket == 2
