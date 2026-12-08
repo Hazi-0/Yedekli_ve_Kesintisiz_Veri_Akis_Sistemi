@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import config as cfg
@@ -25,26 +25,52 @@ class SunucuDurumu:
     son_seq: int = -1
     gecikme_s: float = 0.0
     host: str = ""
+    shardlar: list[int] = field(default_factory=list)
 
     @property
     def cevrimici(self) -> bool:
         return self.rol != CEVRIMDISI
 
 
+def _shard_sayisi(r: Any) -> int:
+    try:
+        return max(1, int(r.get(cfg.ANAHTAR_SHARD_SAYISI) or 1))
+    except (TypeError, ValueError):
+        return 1
+
+
 def kume_durumu(r: Any) -> dict[str, Any]:
-    """Lider, sunucuların durumu ve akış istatistiklerini tek sözlükte döner."""
+    """Lider, sunucuların durumu ve akış istatistiklerini tek sözlükte döner.
+
+    Bölümlemeli (N>1) kümede ``shard_liderleri`` her shard'ın liderini verir;
+    ``lider`` ise tüm shard'ların lideri varsa liderlerin virgüllü listesi,
+    lidersiz shard varsa None'dır (arayüz bunu DEGRADE sayar).
+    """
     simdi = time.time()
+    n = _shard_sayisi(r)
+    anahtarlar = [cfg.shard_anahtarlari(k, n) for k in range(n)]
     idler = sorted(r.smembers(cfg.ANAHTAR_SUNUCU_KUMESI) or [])
     pipe = r.pipeline(transaction=False)
     for sid in idler:
         pipe.hgetall(cfg.ANAHTAR_SUNUCU_ONEK + sid)
-    pipe.get(cfg.ANAHTAR_LIDER)
-    pipe.pttl(cfg.ANAHTAR_LIDER)
+    for a in anahtarlar:
+        pipe.get(a.lider)
+        pipe.pttl(a.lider)
     pipe.get(cfg.ANAHTAR_SON_SEQ)
     pipe.get(cfg.ANAHTAR_SISTEM_DURUMU)
     pipe.hgetall(cfg.ANAHTAR_SON_SEQ_IHA)
     sonuc = pipe.execute()
-    hb_listesi, (lider, kira_ms, son_seq, sistem, iha_seq) = sonuc[: len(idler)], sonuc[len(idler) :]
+    hb_listesi = sonuc[: len(idler)]
+    shard_cevap = sonuc[len(idler) : len(idler) + 2 * n]
+    son_seq, sistem, iha_seq = sonuc[len(idler) + 2 * n :]
+    shard_liderleri = {k: shard_cevap[2 * k] for k in range(n)}
+    kiralar = [shard_cevap[2 * k + 1] for k in range(n)]
+    lidersiz = sum(1 for v in shard_liderleri.values() if not v)
+    if n == 1:
+        lider = shard_liderleri[0]
+    else:
+        lider = None if lidersiz else ", ".join(sorted(set(shard_liderleri.values())))
+    kira_ms = min((k for k in kiralar if k and k > 0), default=0)
 
     sunucular = []
     for sid, hb in zip(idler, hb_listesi, strict=True):
@@ -61,25 +87,30 @@ def kume_durumu(r: Any) -> dict[str, Any]:
                 son_seq=int(float(hb.get("son_seq", -1))),
                 gecikme_s=round(simdi - float(hb.get("zaman", simdi)), 2),
                 host=hb.get("host", ""),
+                shardlar=[int(x) for x in (hb.get("shardlar") or "").split(",") if x.strip().isdigit()],
             )
         )
 
     bekleyen = 0
-    try:
-        bekleyen = int(r.xpending(cfg.STREAM_TELEMETRI, cfg.TUKETICI_GRUBU).get("pending", 0))
-    except Exception:  # noqa: BLE001
-        pass
-    gecikme = None
-    try:
-        for g in r.xinfo_groups(cfg.STREAM_TELEMETRI):
-            if g.get("name") == cfg.TUKETICI_GRUBU:
-                gecikme = g.get("lag")
-    except Exception:  # noqa: BLE001
-        pass
+    gecikme: int | None = None
+    for a in anahtarlar:
+        try:
+            bekleyen += int(r.xpending(a.stream, cfg.TUKETICI_GRUBU).get("pending", 0))
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            for g in r.xinfo_groups(a.stream):
+                if g.get("name") == cfg.TUKETICI_GRUBU and g.get("lag") is not None:
+                    gecikme = (gecikme or 0) + int(g["lag"])
+        except Exception:  # noqa: BLE001
+            pass
 
     return {
         "lider": lider,
-        "kira_kalan_ms": kira_ms if kira_ms and kira_ms > 0 else 0,
+        "kira_kalan_ms": kira_ms,
+        "shard_sayisi": n,
+        "shard_liderleri": shard_liderleri,
+        "lidersiz_shard": lidersiz,
         "son_seq": int(son_seq) if son_seq is not None else None,
         "sistem": sistem or "CALISIYOR",
         "ihalar": {k: int(v) for k, v in (iha_seq or {}).items()},
@@ -103,13 +134,22 @@ def _yazdir(d: dict[str, Any]) -> None:
     print("\033[2J\033[H", end="")
     print(f"İHA Yedekli Veri Akışı — {time.strftime('%H:%M:%S')}   sistem: {d['sistem']}")
     print(f"Lider: {d['lider'] or 'YOK!'}  (kira {d['kira_kalan_ms']} ms)   son seq: {d['son_seq']}")
+    if d.get("shard_sayisi", 1) > 1:
+        print(
+            "Shard'lar: "
+            + "  ".join(f"{k}:{v or 'YOK!'}" for k, v in sorted(d["shard_liderleri"].items()))
+            + f"   (lidersiz {d['lidersiz_shard']})"
+        )
     print(f"Onay bekleyen: {d['bekleyen']}   okunmamış: {d['okunmamis']}")
     if d.get("ihalar"):
         print("İHA'lar: " + ", ".join(f"{k} (seq {v})" for k, v in sorted(d["ihalar"].items())))
     print()
-    print(f"{'SUNUCU':<22}{'ROL':<12}{'İŞLENEN':>9}{'ANOMALİ':>9}{'KAYIP':>7}{'SON SEQ':>9}{'HB(s)':>7}")
+    print(f"{'SUNUCU':<22}{'ROL':<12}{'İŞLENEN':>9}{'ANOMALİ':>9}{'KAYIP':>7}{'SON SEQ':>9}{'HB(s)':>7}  SHARD'LAR")
     for s in d["sunucular"]:
-        print(f"{s.id:<22}{s.rol:<12}{s.islenen:>9}{s.anomali:>9}{s.kayip:>7}{s.son_seq:>9}{s.gecikme_s:>7}")
+        print(
+            f"{s.id:<22}{s.rol:<12}{s.islenen:>9}{s.anomali:>9}{s.kayip:>7}{s.son_seq:>9}{s.gecikme_s:>7}"
+            f"  {','.join(map(str, s.shardlar))}"
+        )
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -68,116 +68,63 @@ def _kimlik(veri: Any) -> tuple[str, int] | None:
     return f"{cfg.ONEK_ISLENEN}{tm.iha_kimligi(veri)}:{veri['oturum']}", seq
 
 
-class Sunucu:
-    def __init__(
-        self,
-        sunucu_id: str,
-        ayarlar: cfg.Ayarlar | None = None,
-        redis_fabrika: Callable[[], Any] | None = None,
-    ) -> None:
-        self.id = sunucu_id
-        self.ayarlar = ayarlar or cfg.Ayarlar()
-        self._fabrika = redis_fabrika
-        self.r: Any | None = None
+class Shard:
+    """Tek bir bölümün (shard) lider seçimi, devralması ve işlenmesi.
+
+    Her shard'ın kendi telemetri stream'i, lider kilidi ve dönem sayacı vardır.
+    Bir sunucu birden fazla shard'ın lideri olabilir; ``Sunucu`` hangi
+    shard'ları alacağına ve bırakacağına karar verir.
+    """
+
+    def __init__(self, sunucu: Sunucu, no: int, shard_sayisi: int) -> None:
+        self.s = sunucu
+        self.no = no
+        self.a = cfg.shard_anahtarlari(no, shard_sayisi)
+        self.coklu = shard_sayisi > 1
         self.rol = YEDEK
         self.donem = 0
-        self.bitir = threading.Event()
         self.dedektor = CokluDedektor()
-        self._devret_bekle_kadar = 0.0
-        self._son_heartbeat = 0.0
-        self._son_sahiplenme = 0.0
-        self._komut_ps: Any | None = None
-        self.baslangic = time.time()
-        # metrikler
-        self.islenen = 0
-        self.anomali_sayisi = 0
-        self.liderlik_sayisi = 0
-        self.sahiplenilen = 0
-        self.reddedilen_yazma = 0
-        self.atlanan_tekrar = 0
-        self.redis_bagli = False
+        self.devret_bekle_kadar = 0.0
+        self.son_sahiplenme = 0.0
+        self.lidersiz_ilk = 0.0  # lidersiz görüldüğü ilk an (0 = lideri var)
 
-    # --- bağlantı ------------------------------------------------------------
-    def _baglan(self) -> bool:
-        if self.r is not None:
-            return True
-        self.r = redis_baglan_bekle(self.ayarlar.redis, durdur=self.bitir, fabrika=self._fabrika)
-        if self.r is None:
-            return False
-        self.redis_bagli = True
+    @property
+    def etiket(self) -> str:
+        return f" [shard {self.no}]" if self.coklu else ""
+
+    @property
+    def r(self) -> Any:
+        return self.s.r
+
+    def grup_olustur(self) -> None:
         try:
-            self.r.xgroup_create(cfg.STREAM_TELEMETRI, cfg.TUKETICI_GRUBU, id="0", mkstream=True)
+            self.r.xgroup_create(self.a.stream, cfg.TUKETICI_GRUBU, id="0", mkstream=True)
         except Exception as e:  # noqa: BLE001
             if "BUSYGROUP" not in str(e):
                 raise
-        self._komut_ps = self.r.pubsub(ignore_subscribe_messages=True)
-        self._komut_ps.subscribe(cfg.KANAL_KOMUT)
-        return True
-
-    def _baglanti_koptu(self, e: Exception) -> None:
-        log.warning("Redis bağlantısı koptu: %s", e)
-        if self.rol == AKTIF:
-            log.warning("Liderlik bırakıldı (Redis erişilemez).")
-        self.rol = YEDEK
-        self.redis_bagli = False
-        for nesne in (self._komut_ps, self.r):
-            try:
-                if nesne is not None:
-                    nesne.close()
-            except Exception:  # noqa: BLE001
-                pass
-        self._komut_ps = None
-        self.r = None
-
-    # --- heartbeat -----------------------------------------------------------
-    def heartbeat(self) -> None:
-        assert self.r is not None
-        anahtar = cfg.ANAHTAR_SUNUCU_ONEK + self.id
-        pipe = self.r.pipeline(transaction=False)
-        pipe.hset(
-            anahtar,
-            mapping={
-                "id": self.id,
-                "rol": self.rol,
-                "donem": self.donem,
-                "islenen": self.islenen,
-                "anomali": self.anomali_sayisi,
-                "kayip": self.dedektor.kayip_paket,
-                "son_seq": self.dedektor.son_seq if self.dedektor.son_seq is not None else -1,
-                "zaman": time.time(),
-                "baslangic": self.baslangic,
-                "host": socket.gethostname(),
-                "pid": os.getpid(),
-            },
-        )
-        pipe.expire(anahtar, self.ayarlar.failover.heartbeat_ttl_s)
-        pipe.sadd(cfg.ANAHTAR_SUNUCU_KUMESI, self.id)
-        pipe.execute()
-        self._son_heartbeat = time.monotonic()
 
     # --- lider seçimi --------------------------------------------------------
-    def liderlik_dene(self) -> None:
-        assert self.r is not None
-        kira = self.ayarlar.failover.lider_kira_ms
-        if self.rol == AKTIF:
-            if not self._kira_yenile(kira):
-                self._dusur("Liderlik kirası kaybedildi")
-            return
-        if time.monotonic() < self._devret_bekle_kadar:
-            return
-        if self.r.set(cfg.ANAHTAR_LIDER, self.id, nx=True, px=kira):
+    def kira_yenile(self) -> None:
+        if self.rol == AKTIF and not self._kira_yenile(self.s.ayarlar.failover.lider_kira_ms):
+            self.dusur("Liderlik kirası kaybedildi")
+
+    def almayi_dene(self) -> bool:
+        if self.rol == AKTIF or time.monotonic() < self.devret_bekle_kadar:
+            return False
+        if self.r.set(self.a.lider, self.s.id, nx=True, px=self.s.ayarlar.failover.lider_kira_ms):
             self._lider_ol()
+            return True
+        return False
 
     def _kira_yenile(self, kira_ms: int) -> bool:
-        assert self.r is not None
         with self.r.pipeline() as pipe:
             try:
-                pipe.watch(cfg.ANAHTAR_LIDER)
-                if pipe.get(cfg.ANAHTAR_LIDER) != self.id:
+                pipe.watch(self.a.lider)
+                if pipe.get(self.a.lider) != self.s.id:
                     pipe.unwatch()
                     return False
                 pipe.multi()
-                pipe.pexpire(cfg.ANAHTAR_LIDER, kira_ms)
+                pipe.pexpire(self.a.lider, kira_ms)
                 pipe.execute()
                 return True
             except Exception as e:  # noqa: BLE001
@@ -186,38 +133,42 @@ class Sunucu:
                 raise
 
     def _lider_ol(self) -> None:
-        assert self.r is not None
+        s = self.s
         onceki_lider = None
-        self.donem = int(self.r.incr(cfg.ANAHTAR_LIDER_DONEMI))
-        son = self.r.hget("iha:lider_bilgi", "id")
-        if son and son != self.id:
+        self.donem = int(self.r.incr(self.a.donem))
+        son = self.r.hget(self.a.bilgi, "id")
+        if son and son != s.id:
             onceki_lider = son
-        self.r.hset("iha:lider_bilgi", mapping={"id": self.id, "donem": self.donem, "zaman": time.time()})
+        self.r.hset(self.a.bilgi, mapping={"id": s.id, "donem": self.donem, "zaman": time.time()})
         self.rol = AKTIF
-        self.liderlik_sayisi += 1
+        self.lidersiz_ilk = 0.0
+        s.liderlik_sayisi += 1
         self._durumu_geri_yukle()
+        ek: dict[str, Any] = {"donem": self.donem}
+        if self.coklu:
+            ek["shard"] = self.no
         if onceki_lider:
-            mesaj = f"FAILOVER: {onceki_lider} -> {self.id} (dönem {self.donem})"
+            mesaj = f"FAILOVER{self.etiket}: {onceki_lider} -> {s.id} (dönem {self.donem})"
             log.warning(mesaj)
-            olay_yayinla(self.r, "FAILOVER", self.id, mesaj, onceki=onceki_lider, donem=self.donem)
+            olay_yayinla(self.r, "FAILOVER", s.id, mesaj, onceki=onceki_lider, **ek)
         else:
-            mesaj = f"{self.id} AKTİF oldu (dönem {self.donem})"
+            mesaj = f"{s.id} AKTİF oldu{self.etiket} (dönem {self.donem})"
             log.info(mesaj)
-            olay_yayinla(self.r, "LIDER", self.id, mesaj, donem=self.donem)
-        self.heartbeat()
-        self._sahipsizleri_al()
+            olay_yayinla(self.r, "LIDER", s.id, mesaj, **ek)
+        s.heartbeat()
+        self.sahipsizleri_al()
 
     def _durumu_geri_yukle(self) -> None:
         """Önceki liderin kaldığı yeri okuyarak dedektörü 'sıcak' başlatır."""
-        assert self.r is not None
         self.dedektor.sifirla()
+        n = self.s.ayarlar.shard_sayisi
         try:
             gorulen: set[str] = set()
             for _, alanlar in self.r.xrevrange(cfg.STREAM_ISLENMIS, count=500):
                 try:
                     veri = json.loads(alanlar["veri"])
                     iha_id = tm.iha_kimligi(veri)
-                    if iha_id in gorulen:
+                    if iha_id in gorulen or cfg.shard_no(iha_id, n) != self.no:
                         continue
                     self.dedektor.durum_yukle(veri)
                     gorulen.add(iha_id)
@@ -226,72 +177,74 @@ class Sunucu:
         except Exception as e:  # noqa: BLE001
             log.debug("Durum geri yüklenemedi: %s", e)
 
-    def _dusur(self, neden: str) -> None:
+    def dusur(self, neden: str) -> None:
         if self.rol != AKTIF:
             return
         self.rol = YEDEK
-        log.warning("%s: %s YEDEK konumuna geçti.", neden, self.id)
+        self.dedektor.sifirla()
+        log.warning("%s%s: %s YEDEK konumuna geçti.", neden, self.etiket, self.s.id)
         if self.r is not None:
-            olay_yayinla(self.r, "YEDEK", self.id, f"{self.id} YEDEK oldu: {neden}", donem=self.donem)
+            ek: dict[str, Any] = {"donem": self.donem}
+            if self.coklu:
+                ek["shard"] = self.no
+            olay_yayinla(self.r, "YEDEK", self.s.id, f"{self.s.id} YEDEK oldu{self.etiket}: {neden}", **ek)
 
-    def liderligi_birak(self, neden: str, bekle_s: float | None = None) -> None:
-        """Liderliği gönüllü bırakır (kapanış veya manuel devretme)."""
+    def birak(self, neden: str, bekle_s: float | None = None) -> None:
+        """Liderliği gönüllü bırakır (kapanış, devretme veya dengeleme)."""
         if self.r is None or self.rol != AKTIF:
             return
         try:
             with self.r.pipeline() as pipe:
-                pipe.watch(cfg.ANAHTAR_LIDER)
-                if pipe.get(cfg.ANAHTAR_LIDER) == self.id:
+                pipe.watch(self.a.lider)
+                if pipe.get(self.a.lider) == self.s.id:
                     pipe.multi()
-                    pipe.delete(cfg.ANAHTAR_LIDER)
+                    pipe.delete(self.a.lider)
                     pipe.execute()
                 else:
                     pipe.unwatch()
         except Exception as e:  # noqa: BLE001
             log.debug("Liderlik bırakılamadı: %s", e)
         if bekle_s is None:
-            bekle_s = self.ayarlar.failover.lider_kira_ms / 1000.0
-        self._devret_bekle_kadar = time.monotonic() + bekle_s
-        self._dusur(neden)
+            bekle_s = self.s.ayarlar.failover.lider_kira_ms / 1000.0
+        self.devret_bekle_kadar = time.monotonic() + bekle_s
+        self.dusur(neden)
 
     # --- işleme --------------------------------------------------------------
-    def _sahipsizleri_al(self) -> None:
+    def sahipsizleri_al(self) -> None:
         """Ölen tüketicilerin onaylamadığı paketleri devralır ve işler."""
-        assert self.r is not None
-        self._son_sahiplenme = time.monotonic()
+        s = self.s
+        self.son_sahiplenme = time.monotonic()
         baslangic = "0-0"
-        min_bosta = self.ayarlar.failover.sahiplen_min_bosta_ms
+        min_bosta = s.ayarlar.failover.sahiplen_min_bosta_ms
         toplam = 0
         while True:
-            sonuc = self.r.xautoclaim(
-                cfg.STREAM_TELEMETRI, cfg.TUKETICI_GRUBU, self.id, min_bosta, baslangic, count=100
-            )
+            sonuc = self.r.xautoclaim(self.a.stream, cfg.TUKETICI_GRUBU, s.id, min_bosta, baslangic, count=100)
             baslangic, mesajlar = sonuc[0], sonuc[1]
             if mesajlar:
-                if not self._isle(mesajlar):
+                if not self.isle(mesajlar):
                     return
                 toplam += len(mesajlar)
             if not mesajlar or baslangic in ("0-0", b"0-0"):
                 break
         # Aynı kimlikle yeniden başlatıldıysak kendi bekleyen mesajlarımız
-        kendi = self.r.xreadgroup(cfg.TUKETICI_GRUBU, self.id, {cfg.STREAM_TELEMETRI: "0"}, count=1000)
+        kendi = self.r.xreadgroup(cfg.TUKETICI_GRUBU, s.id, {self.a.stream: "0"}, count=1000)
         for _, mesajlar in kendi or []:
             if mesajlar:
-                if not self._isle(mesajlar):
+                if not self.isle(mesajlar):
                     return
                 toplam += len(mesajlar)
         if toplam:
-            self.sahiplenilen += toplam
-            mesaj = f"{self.id}, yarım kalan {toplam} paketi devraldı ve işledi"
+            s.sahiplenilen += toplam
+            mesaj = f"{s.id}, yarım kalan {toplam} paketi devraldı ve işledi{self.etiket}"
             log.warning(mesaj)
-            olay_yayinla(self.r, "DEVRALMA", self.id, mesaj, adet=toplam)
+            olay_yayinla(self.r, "DEVRALMA", s.id, mesaj, adet=toplam)
 
-    def _isle(self, mesajlar: list[tuple[str, dict[str, str]]]) -> bool:
+    def isle(self, mesajlar: list[tuple[str, dict[str, str]]]) -> bool:
         """Bir grup mesajı işler ve sonuçları tek bir atomik işlemle yazar.
 
         Sonuçların yazılması, son sıra numaralarının güncellenmesi ve ``XACK``
-        aynı ``MULTI/EXEC`` içindedir; ``iha:lider`` ve ``iha:son_kimlik``
-        anahtarları ``WATCH`` edilir:
+        aynı ``MULTI/EXEC`` içindedir; shard'ın lider anahtarı ve tekrar
+        ayıklama kümeleri ``WATCH`` edilir:
 
         * Sunucu EXEC'ten önce ölürse hiçbiri uygulanmaz; paketler bekleyen
           listede kalır ve yeni lider onları bir kez işler.
@@ -306,6 +259,7 @@ class Sunucu:
 
         Yazma yapıldıysa True döner.
         """
+        s = self.s
         assert self.r is not None
         cozulmus: list[tuple[str, Any, str | None]] = []
         for mesaj_id, alanlar in mesajlar:
@@ -327,11 +281,10 @@ class Sunucu:
 
         try:
             with self.r.pipeline() as pipe:
-                pipe.watch(cfg.ANAHTAR_LIDER, *gruplar)
-                if pipe.get(cfg.ANAHTAR_LIDER) != self.id:
+                pipe.watch(self.a.lider, *gruplar)
+                if pipe.get(self.a.lider) != s.id:
                     pipe.unwatch()
-                    self._dusur("Yazmadan önce liderliğin kaybedildiği görüldü")
-                    self.dedektor.sifirla()
+                    self.dusur("Yazmadan önce liderliğin kaybedildiği görüldü")
                     return False
                 islenmis: set[tuple[str, int]] = set()
                 for anahtar, seqler in gruplar.items():
@@ -344,7 +297,7 @@ class Sunucu:
                         pipe.xadd(
                             cfg.STREAM_ISLENMIS,
                             {"veri": json.dumps(cikti["veri"], ensure_ascii=False), "sonuc": govde},
-                            maxlen=self.ayarlar.failover.stream_maxlen,
+                            maxlen=s.ayarlar.failover.stream_maxlen,
                             approximate=True,
                         )
                         pipe.publish(cfg.KANAL_ISLENMIS, govde)
@@ -352,7 +305,7 @@ class Sunucu:
                         if "seq" in veri:
                             pipe.set(cfg.ANAHTAR_SON_SEQ, veri["seq"])
                             pipe.hset(cfg.ANAHTAR_SON_SEQ_IHA, cikti["iha_id"], veri["seq"])
-                    pipe.xack(cfg.STREAM_TELEMETRI, cfg.TUKETICI_GRUBU, mesaj_id)
+                    pipe.xack(self.a.stream, cfg.TUKETICI_GRUBU, mesaj_id)
                 for anahtar, seqler in yeni.items():
                     pipe.zadd(anahtar, {str(sq): sq for sq in seqler})
                     pipe.zremrangebyrank(anahtar, 0, -(TEKRAR_PENCERESI + 1))
@@ -361,15 +314,14 @@ class Sunucu:
         except Exception as e:  # noqa: BLE001
             if type(e).__name__ != "WatchError":
                 raise
-            self._dusur("Yazma sırasında liderlik başka sunucuya geçti")
-            self.dedektor.sifirla()
-            self.reddedilen_yazma += 1
+            self.dusur("Yazma sırasında liderlik başka sunucuya geçti")
+            s.reddedilen_yazma += 1
             return False
-        self.islenen += sum(1 for _, c, _ in yazilacak if c is not None)
-        self.anomali_sayisi += anomalili
+        s.islenen += sum(1 for _, c, _ in yazilacak if c is not None)
+        s.anomali_sayisi += anomalili
         if tekrar:
-            self.atlanan_tekrar += tekrar
-            log.info("%d tekrar gönderilmiş paket atlandı.", tekrar)
+            s.atlanan_tekrar += tekrar
+            log.info("%d tekrar gönderilmiş paket atlandı%s.", tekrar, self.etiket)
         return True
 
     def _sonuclari_hazirla(
@@ -404,8 +356,9 @@ class Sunucu:
                 "seviye": (
                     KRITIK if any(b.seviye == KRITIK for b in bulgular) else ("UYARI" if bulgular else "NORMAL")
                 ),
-                "sunucu": self.id,
+                "sunucu": self.s.id,
                 "donem": self.donem,
+                "shard": self.no,
                 "islenme_zamani": time.time(),
                 "stream_id": mesaj_id,
             }
@@ -419,6 +372,216 @@ class Sunucu:
                 )
         return yazilacak, anomalili, tekrar, yeni
 
+
+class Sunucu:
+    """Bir işleme sunucusu: bir veya daha fazla shard'ın lideri ya da yedeği.
+
+    Shard sayısı 1 iken klasik aktif/yedek düzenidir. N>1 iken sunucular
+    shard'ları kendi aralarında paylaşır: her sunucu ``ceil(N / canlı sunucu)``
+    kotasına kadar lidersiz shard alır; bir sunucu diğerinden en az 2 fazla
+    shard tutuyorsa fazlasını yavaşça bırakır (dengeleme). Bir sunucu
+    öldüğünde shard'ları kira süresi dolunca hayatta kalanlara dağılır.
+    """
+
+    def __init__(
+        self,
+        sunucu_id: str,
+        ayarlar: cfg.Ayarlar | None = None,
+        redis_fabrika: Callable[[], Any] | None = None,
+    ) -> None:
+        self.id = sunucu_id
+        self.ayarlar = ayarlar or cfg.Ayarlar()
+        self._fabrika = redis_fabrika
+        self.r: Any | None = None
+        self.bitir = threading.Event()
+        n = self.ayarlar.shard_sayisi
+        self.shardlar = [Shard(self, k, n) for k in range(n)]
+        self._akis: dict[str, Shard] = {sh.a.stream: sh for sh in self.shardlar}
+        self._son_heartbeat = 0.0
+        self._son_dengeleme = 0.0
+        self._bosaltma_kadar = 0.0  # DEVRET sonrası yeni shard almama süresi
+        self._komut_ps: Any | None = None
+        self.baslangic = time.time()
+        # metrikler
+        self.islenen = 0
+        self.anomali_sayisi = 0
+        self.liderlik_sayisi = 0
+        self.sahiplenilen = 0
+        self.reddedilen_yazma = 0
+        self.atlanan_tekrar = 0
+        self.dengeleme_sayisi = 0
+        self.redis_bagli = False
+
+    # --- tek shard'lı kullanım ve testler için kısayollar ---------------------
+    @property
+    def lider_shardlar(self) -> list[Shard]:
+        return [sh for sh in self.shardlar if sh.rol == AKTIF]
+
+    @property
+    def rol(self) -> str:
+        return AKTIF if self.lider_shardlar else YEDEK
+
+    @property
+    def donem(self) -> int:
+        return max(sh.donem for sh in self.shardlar)
+
+    @property
+    def dedektor(self) -> CokluDedektor:
+        return self.shardlar[0].dedektor
+
+    @property
+    def kayip_paket(self) -> int:
+        return sum(sh.dedektor.kayip_paket for sh in self.shardlar)
+
+    def _isle(self, mesajlar: list[tuple[str, dict[str, str]]]) -> bool:
+        return self.shardlar[0].isle(mesajlar)
+
+    def _sahipsizleri_al(self) -> None:
+        for sh in self.lider_shardlar:
+            sh.sahipsizleri_al()
+
+    # --- bağlantı ------------------------------------------------------------
+    def _baglan(self) -> bool:
+        if self.r is not None:
+            return True
+        self.r = redis_baglan_bekle(self.ayarlar.redis, durdur=self.bitir, fabrika=self._fabrika)
+        if self.r is None:
+            return False
+        self.redis_bagli = True
+        for sh in self.shardlar:
+            sh.grup_olustur()
+        n = self.ayarlar.shard_sayisi
+        if not self.r.set(cfg.ANAHTAR_SHARD_SAYISI, n, nx=True):
+            kayitli = self.r.get(cfg.ANAHTAR_SHARD_SAYISI)
+            if str(kayitli) != str(n):
+                log.error(
+                    "Shard sayısı uyuşmuyor: bu sunucu %d, kümede kayıtlı %s. "
+                    "Tüm sunucu ve üreticilerde IHA_SHARD_SAYISI aynı olmalı.",
+                    n,
+                    kayitli,
+                )
+                self.r.set(cfg.ANAHTAR_SHARD_SAYISI, n)
+        self._komut_ps = self.r.pubsub(ignore_subscribe_messages=True)
+        self._komut_ps.subscribe(cfg.KANAL_KOMUT)
+        return True
+
+    def _baglanti_koptu(self, e: Exception) -> None:
+        log.warning("Redis bağlantısı koptu: %s", e)
+        if self.lider_shardlar:
+            log.warning("Liderlik bırakıldı (Redis erişilemez).")
+        for sh in self.shardlar:
+            sh.rol = YEDEK
+            sh.dedektor.sifirla()
+        self.redis_bagli = False
+        for nesne in (self._komut_ps, self.r):
+            try:
+                if nesne is not None:
+                    nesne.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self._komut_ps = None
+        self.r = None
+
+    # --- heartbeat -----------------------------------------------------------
+    def heartbeat(self) -> None:
+        assert self.r is not None
+        anahtar = cfg.ANAHTAR_SUNUCU_ONEK + self.id
+        son_seqler = [sh.dedektor.son_seq for sh in self.shardlar if sh.dedektor.son_seq is not None]
+        pipe = self.r.pipeline(transaction=False)
+        pipe.hset(
+            anahtar,
+            mapping={
+                "id": self.id,
+                "rol": self.rol,
+                "donem": self.donem,
+                "shardlar": ",".join(str(sh.no) for sh in self.lider_shardlar),
+                "bosaltma": int(self.bosaltmada),
+                "islenen": self.islenen,
+                "anomali": self.anomali_sayisi,
+                "kayip": self.kayip_paket,
+                "son_seq": max(son_seqler) if son_seqler else -1,
+                "zaman": time.time(),
+                "baslangic": self.baslangic,
+                "host": socket.gethostname(),
+                "pid": os.getpid(),
+            },
+        )
+        pipe.expire(anahtar, self.ayarlar.failover.heartbeat_ttl_s)
+        pipe.sadd(cfg.ANAHTAR_SUNUCU_KUMESI, self.id)
+        pipe.execute()
+        self._son_heartbeat = time.monotonic()
+
+    # --- lider seçimi ve dengeleme ---------------------------------------------
+    def _diger_sunucular(self) -> dict[str, int]:
+        """Canlı diğer sunucular -> tuttukları shard sayısı (heartbeat'ten)."""
+        assert self.r is not None
+        idler = [x for x in sorted(self.r.smembers(cfg.ANAHTAR_SUNUCU_KUMESI) or []) if x != self.id]
+        if not idler:
+            return {}
+        pipe = self.r.pipeline(transaction=False)
+        for sid in idler:
+            pipe.hmget(cfg.ANAHTAR_SUNUCU_ONEK + sid, ["shardlar", "bosaltma"])
+        out: dict[str, int] = {}
+        for sid, (shardlar, bosaltma) in zip(idler, pipe.execute(), strict=True):
+            # Heartbeat'i olmayan (ölü) ve boşaltmadaki sunucular dengelemeye katılmaz.
+            if shardlar is not None and bosaltma not in ("1", b"1"):
+                out[sid] = len([x for x in shardlar.split(",") if x != ""])
+        return out
+
+    @property
+    def bosaltmada(self) -> bool:
+        return time.monotonic() < self._bosaltma_kadar
+
+    def liderlik_dene(self) -> None:
+        assert self.r is not None
+        for sh in self.lider_shardlar:
+            sh.kira_yenile()
+        n = len(self.shardlar)
+        if n == 1:
+            # Klasik aktif/yedek: kotaya gerek yok.
+            self.shardlar[0].almayi_dene()
+            return
+        digerleri = self._diger_sunucular()
+        kota = -(-n // (len(digerleri) + 1))
+        benim = len(self.lider_shardlar)
+        simdi = time.monotonic()
+        tolerans = self.ayarlar.failover.lider_kira_ms / 1000.0 + 2 * self.ayarlar.failover.heartbeat_s
+
+        bos = [sh for sh in self.shardlar if sh.rol != AKTIF]
+        if bos:
+            pipe = self.r.pipeline(transaction=False)
+            for sh in bos:
+                pipe.exists(sh.a.lider)
+            for sh, var in zip(bos, pipe.execute(), strict=True):
+                if var:
+                    sh.lidersiz_ilk = 0.0
+                elif not sh.lidersiz_ilk:
+                    sh.lidersiz_ilk = simdi
+        # Herkes aynı shard'a saldırmasın diye sıra sunucu kimliğine göre kaydırılır.
+        kayma = cfg.shard_no(self.id, n)
+        for sh in sorted(bos, key=lambda x: (x.no - kayma) % n):
+            if not sh.lidersiz_ilk:
+                continue
+            # Kota doluysa (veya boşaltmadaysak) bile uzun süre sahipsiz kalan
+            # shard'ı al: erişilebilirlik dengeden önce gelir.
+            if (benim < kota and not self.bosaltmada) or simdi - sh.lidersiz_ilk > tolerans:
+                if sh.almayi_dene():
+                    benim += 1
+
+        # Dengeleme: en az yüklü sunucudan 2+ fazla shard tutuyorsak birini bırak.
+        bekleme = max(self.ayarlar.failover.dengeleme_s, 3 * self.ayarlar.failover.heartbeat_s)
+        if digerleri and benim - min(digerleri.values()) >= 2 and simdi - self._son_dengeleme > bekleme:
+            self._son_dengeleme = simdi
+            sh = self.lider_shardlar[-1]
+            self.dengeleme_sayisi += 1
+            sh.birak("Yük dengeleme", bekle_s=bekleme * 2)
+
+    def liderligi_birak(self, neden: str, bekle_s: float | None = None) -> None:
+        """Tüm shard'ların liderliğini gönüllü bırakır (kapanış veya devretme)."""
+        for sh in self.lider_shardlar:
+            sh.birak(neden, bekle_s)
+
+    # --- komutlar ve ana döngü -------------------------------------------------
     def _komutlari_oku(self) -> None:
         if self._komut_ps is None:
             return
@@ -435,6 +598,11 @@ class Sunucu:
             komut = komut.upper()
             if komut == "DEVRET" and self.rol == AKTIF and hedef in ("", self.id):
                 log.warning("DEVRET komutu alındı, liderlik bırakılıyor.")
+                if len(self.shardlar) > 1:
+                    bekleme = max(self.ayarlar.failover.dengeleme_s, 3 * self.ayarlar.failover.heartbeat_s)
+                    self._bosaltma_kadar = time.monotonic() + max(
+                        self.ayarlar.failover.lider_kira_ms / 1000.0, 10 * bekleme
+                    )
                 self.liderligi_birak("Manuel devretme komutu")
 
     def adim(self) -> None:
@@ -446,16 +614,19 @@ class Sunucu:
             if time.monotonic() - self._son_heartbeat >= self.ayarlar.failover.heartbeat_s or self.rol == AKTIF:
                 self.liderlik_dene()
                 self.heartbeat()
-            if self.rol == AKTIF and time.monotonic() - self._son_sahiplenme > 5.0:
-                self._sahipsizleri_al()
-            if self.rol == AKTIF:
+            for sh in self.lider_shardlar:
+                if time.monotonic() - sh.son_sahiplenme > 5.0:
+                    sh.sahipsizleri_al()
+            liderler = self.lider_shardlar
+            if liderler and self.r is not None:
                 blok_ms = max(50, int(self.ayarlar.failover.heartbeat_s * 1000 / 2))
                 cevap = self.r.xreadgroup(
-                    cfg.TUKETICI_GRUBU, self.id, {cfg.STREAM_TELEMETRI: ">"}, count=200, block=blok_ms
+                    cfg.TUKETICI_GRUBU, self.id, {sh.a.stream: ">" for sh in liderler}, count=200, block=blok_ms
                 )
-                for _, mesajlar in cevap or []:
-                    if mesajlar:
-                        self._isle(mesajlar)
+                for akis, mesajlar in cevap or []:
+                    hedef = self._akis.get(akis.decode() if isinstance(akis, bytes) else akis)
+                    if mesajlar and hedef is not None and hedef.rol == AKTIF:
+                        hedef.isle(mesajlar)
             else:
                 self.bitir.wait(min(0.25, self.ayarlar.failover.heartbeat_s / 4))
         except Exception as e:  # noqa: BLE001
@@ -464,10 +635,11 @@ class Sunucu:
 
     def calistir(self) -> None:
         log.info(
-            "%s başlatıldı (kira=%dms, heartbeat=%.1fs).",
+            "%s başlatıldı (kira=%dms, heartbeat=%.1fs, shard=%d).",
             self.id,
             self.ayarlar.failover.lider_kira_ms,
             self.ayarlar.failover.heartbeat_s,
+            self.ayarlar.shard_sayisi,
         )
         while not self.bitir.is_set():
             self.adim()
@@ -485,10 +657,16 @@ class Sunucu:
 
     # --- sağlık / metrikler --------------------------------------------------
     def saglik(self) -> dict[str, Any]:
+        dedektor_ist: dict[str, Any] = {}
+        for sh in self.shardlar:
+            for k, v in sh.dedektor.istatistik().items():
+                dedektor_ist[k] = dedektor_ist.get(k, 0) + v if isinstance(v, (int, float)) else v
         return {
             "id": self.id,
             "rol": self.rol,
             "donem": self.donem,
+            "shard_sayisi": len(self.shardlar),
+            "lider_shardlar": [sh.no for sh in self.lider_shardlar],
             "redis_bagli": self.redis_bagli,
             "calisma_suresi_s": round(time.time() - self.baslangic, 1),
             "islenen": self.islenen,
@@ -496,15 +674,19 @@ class Sunucu:
             "sahiplenilen": self.sahiplenilen,
             "reddedilen_yazma": self.reddedilen_yazma,
             "atlanan_tekrar": self.atlanan_tekrar,
-            **{f"dedektor_{k}": v for k, v in self.dedektor.istatistik().items()},
+            "dengeleme": self.dengeleme_sayisi,
+            **{f"dedektor_{k}": v for k, v in dedektor_ist.items()},
         }
 
     def metrikler(self) -> str:
         etiket = f'sunucu="{self.id}"'
         satirlar = [
-            "# HELP iha_aktif Sunucu lider ise 1",
+            "# HELP iha_aktif Sunucu en az bir shard'ın lideri ise 1",
             "# TYPE iha_aktif gauge",
             f"iha_aktif{{{etiket}}} {1 if self.rol == AKTIF else 0}",
+            "# HELP iha_lider_shard Sunucunun lideri olduğu shard sayısı",
+            "# TYPE iha_lider_shard gauge",
+            f"iha_lider_shard{{{etiket}}} {len(self.lider_shardlar)}",
             "# TYPE iha_redis_bagli gauge",
             f"iha_redis_bagli{{{etiket}}} {1 if self.redis_bagli else 0}",
             "# TYPE iha_islenen_paket_toplam counter",
@@ -512,7 +694,7 @@ class Sunucu:
             "# TYPE iha_anomali_toplam counter",
             f"iha_anomali_toplam{{{etiket}}} {self.anomali_sayisi}",
             "# TYPE iha_kayip_paket_toplam counter",
-            f"iha_kayip_paket_toplam{{{etiket}}} {self.dedektor.kayip_paket}",
+            f"iha_kayip_paket_toplam{{{etiket}}} {self.kayip_paket}",
             "# TYPE iha_liderlik_toplam counter",
             f"iha_liderlik_toplam{{{etiket}}} {self.liderlik_sayisi}",
             "# TYPE iha_reddedilen_yazma_toplam counter",
@@ -520,9 +702,11 @@ class Sunucu:
             "# TYPE iha_atlanan_tekrar_toplam counter",
             f"iha_atlanan_tekrar_toplam{{{etiket}}} {self.atlanan_tekrar}",
             "# TYPE iha_izlenen_iha gauge",
-            f"iha_izlenen_iha{{{etiket}}} {len(self.dedektor.dedektorler)}",
+            f"iha_izlenen_iha{{{etiket}}} {sum(len(sh.dedektor.dedektorler) for sh in self.shardlar)}",
             "# TYPE iha_sahiplenilen_paket_toplam counter",
             f"iha_sahiplenilen_paket_toplam{{{etiket}}} {self.sahiplenilen}",
+            "# TYPE iha_dengeleme_toplam counter",
+            f"iha_dengeleme_toplam{{{etiket}}} {self.dengeleme_sayisi}",
         ]
         return "\n".join(satirlar) + "\n"
 

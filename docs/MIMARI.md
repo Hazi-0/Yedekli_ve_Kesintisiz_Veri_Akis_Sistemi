@@ -39,6 +39,20 @@ Her pakette `iha_id` alanı bulunur (yoksa `IHA-1` varsayılır, eski paketlerle
 
 Simülatör: `python -m iha simulator --iha-sayisi 3`. Arayüzde sağ üstteki menüden izlenecek İHA seçilir.
 
+## Bölümleme (sharding)
+
+Tek lider tüm İHA'ları işlediğinde diğer sunucular boşta bekler ve kapasite tek sunucuyla sınırlıdır. `IHA_SHARD_SAYISI=N` (N>1) verilirse:
+
+- **Yönlendirme:** Üretici her paketi `iha:telemetri:<crc32(iha_id) % N>` stream'ine yazar. Aynı İHA'nın paketleri hep aynı stream'e düştüğü için sıra ve dedektör durumu bozulmaz. Tekrar ayıklama kümeleri İHA ve oturum bazlı olduğundan shard'dan bağımsız çalışır.
+- **Shard başına lider:** Her shard'ın `iha:lider:<k>` kirası, `iha:lider_donemi:<k>` sayacı ve `iha:lider_bilgi:<k>` kaydı vardır. Fencing, `XAUTOCLAIM` ile devralma ve `MULTI/EXEC` ile tam-bir-kez yazma shard bazında aynen geçerlidir. Bir sunucu birden çok shard'ın lideri olabilir; tek `XREADGROUP` çağrısıyla tüm shard stream'lerini okur.
+- **Dağıtım:** Sunucular heartbeat'lerinde tuttukları shard'ları (`shardlar`) yayınlar. Her sunucu `ceil(N / canlı sunucu)` kotasına kadar lidersiz shard alır. Sunucular aynı shard için yarışmasın diye tarama sırası sunucu kimliğine göre kaydırılır.
+- **Dengeleme:** Bir sunucu en az yüklü canlı sunucudan 2 veya daha fazla shard tutuyorsa `IHA_DENGELEME_S` aralıklarla birini bırakır ve bir süre geri almaz; kotası boş olan sunucu onu alır. Bırakma düzgün yapıldığından (`DEL` + bekleme) devir kira süresini beklemez.
+- **Erişilebilirlik önce:** Kira süresi + 2 heartbeat boyunca lidersiz kalan bir shard'ı kotası dolu olan sunucu da alır. Böylece dengeleme kararları hatalı olsa bile hiçbir shard sahipsiz kalmaz.
+- **Boşaltma:** `DEVRET:<id>` alan sunucu tüm shard'larını bırakır ve kısa bir süre (dengeleme aralığının 10 katı) yeni shard almaz; heartbeat'inde `bosaltma=1` yayınlar ve dengelemede hedef sayılmaz.
+- **Uyumluluk:** `N=1` iken anahtarlar (`iha:telemetri`, `iha:lider` ...) ve davranış eskisiyle aynıdır. Sunucular kümedeki shard sayısını `iha:shard_sayisi` anahtarına yazar; farklı değerle başlatılan sunucu hata loglar.
+
+Kısıt: N çalışırken değiştirilemez; değiştirmek için üreticiler durdurulup stream'ler boşaltılmalıdır.
+
 ## İstatistiksel anomali katmanı
 
 Sabit eşiklerin yanında, hız ve irtifa değişim hızı için üstel ağırlıklı hareketli ortalama ve varyans (EWMA, α=0.05) tutulur. 30 örneklik ısınmadan sonra z-skoru 7'yi aşan değişim `HIZ_ISTATISTIK` / `IRTIFA_ISTATISTIK` uyarısı üretir. Anomalili örnekler istatistiğe katılmaz.
@@ -63,7 +77,7 @@ Tek Redis düğümü tek hata noktasıdır. `IHA_REDIS_SENTINEL` ayarlanırsa t�
 
 | Ad | Tür | İçerik |
 |---|---|---|
-| `iha:telemetri` | Stream | Ham telemetri (`veri` alanı JSON) |
+| `iha:telemetri` | Stream | Ham telemetri (`veri` alanı JSON); N>1 iken `iha:telemetri:<k>` |
 | `iha:islenmis` | Stream | İşlenmiş sonuç (`veri`, `sonuc`) |
 | `ihasinyal` | Pub/Sub | Ham telemetri |
 | `ihasinyal_islenmis` | Pub/Sub | İşlenmiş sonuç |
@@ -71,7 +85,8 @@ Tek Redis düğümü tek hata noktasıdır. `IHA_REDIS_SENTINEL` ayarlanırsa t�
 | `iha:olay_gecmisi` | List | Son 200 olay |
 | `acil_durum` | Pub/Sub | `STOP` / `DEVAM` |
 | `iha_komut` | Pub/Sub | `DEVRET` veya `DEVRET:<id>` |
-| `iha:lider` | String (TTL) | Aktif sunucu id'si |
+| `iha:lider` | String (TTL) | Aktif sunucu id'si; N>1 iken shard başına `iha:lider:<k>` |
+| `iha:shard_sayisi` | String | Kümenin shard sayısı |
 | `iha:son_seq_iha` | Hash | İHA başına son işlenen seq |
 | `iha:sunucu:<id>` | Hash (TTL) | Heartbeat ve sayaçlar |
 | `iha:sistem_durumu` | String | `CALISIYOR` / `DURDURULDU` |

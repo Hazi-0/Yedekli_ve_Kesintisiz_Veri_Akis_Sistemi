@@ -10,6 +10,7 @@ Amaç, komuta-kontrol sistemlerinde verinin nasıl kesintisiz akması gerektiği
 
 - **Gerçek aktif/yedek mimari:** Sunucular Redis'te süreli bir kilit (kira) için yarışır. Kilidi tutan AKTİF olur. Aktif sunucu ölürse kira dolar ve yedek birkaç saniye içinde devralır.
 - **Sıfır veri kaybı, tam olarak bir kez işleme:** Telemetri Redis Stream'e yazılır ve tüketici grubu ile okunur. Sonuç ve onay (`XACK`) tek bir atomik işlemle yazılır. Ölen sunucunun yarım kalan paketleri yeni lider tarafından `XAUTOCLAIM` ile devralınır. Donmuş eski bir lider uyansa bile yazamaz (fencing). `kill -9` ile yapılan kaos testi bunu doğrular.
+- **Yatay ölçekleme (bölümleme):** `IHA_SHARD_SAYISI=4` ile İHA'lar 4 shard'a ayrılır; her shard'ın kendi stream'i ve lideri vardır. Sunucular shard'ları kendi aralarında paylaşır, yeni katılan sunucuya yük otomatik devredilir, ölen sunucunun shard'ları kalanlara dağılır. Ayrıntı aşağıda.
 - **Birden fazla İHA:** `--iha-sayisi 3` ile filo simülasyonu; her İHA ayrı izlenir, arayüzde menüden seçilir.
 - **Simülatör tarafında tampon:** Redis'e ulaşılamazsa paketler yerelde biriktirilir ve bağlantı dönünce sırasıyla gönderilir.
 - **Çok katmanlı anomali tespiti:** sınır kontrolü, değişim hızı, konum sıçraması (haversine), batarya davranışı, kayıp/tekrar/sırası bozuk paket, düşük batarya ve EWMA z-skoru ile istatistiksel tespit.
@@ -106,6 +107,26 @@ docker compose -f docker-compose.yml -f docker-compose.guvenli.yml up --build
 
 Ortam değişkenleri: `IHA_REDIS_USERNAME`, `IHA_REDIS_PASSWORD`, `IHA_REDIS_TLS=1`, `IHA_REDIS_TLS_CA`, `IHA_REDIS_TLS_CERT`, `IHA_REDIS_TLS_KEY`.
 
+## Yatay ölçekleme (bölümleme)
+
+Varsayılan kurulumda tek lider tüm İHA'ları işler, diğer sunucular yedekte bekler. Filo büyüdüğünde İHA'lar shard'lara bölünebilir:
+
+```bash
+export IHA_SHARD_SAYISI=4          # simülatör ve tüm sunucularda aynı olmalı
+python -m iha sunucu --id sunucu-1 &
+python -m iha sunucu --id sunucu-2 &
+python -m iha sunucu --id sunucu-3 &
+python -m iha simulator --iha-sayisi 12
+python -m iha izle                  # shard liderlerini gösterir
+```
+
+- Her İHA `crc32(iha_id) % N` ile bir shard'a düşer ve telemetrisi `iha:telemetri:<k>` stream'ine yazılır. Her shard'ın ayrı lider kilidi (`iha:lider:<k>`), dönem sayacı ve dedektörü vardır. Aynı İHA'nın paketleri hep aynı shard'da, sırasıyla işlenir.
+- Her sunucu en fazla `ceil(N / canlı sunucu)` shard alır. Bir sunucu diğerinden 2 veya daha fazla shard tutuyorsa fazlasını bırakır; yeni katılan sunucu bunları alır. `IHA_DENGELEME_S` iki dengeleme adımı arasındaki süredir.
+- Bir sunucu ölünce kirası dolan shard'lar diğerlerine geçer. Kota dolu olsa bile uzun süre lidersiz kalan shard'ı herhangi bir sunucu alır: erişilebilirlik dengeden önce gelir.
+- Tam olarak bir kez işleme, fencing ve devralma her shard'da ayrı ayrı geçerlidir. Gerçek `redis-server` ile yapılan test 3 sunucu ve 4 shard'lı kümede bir sunucuyu `kill -9` ile öldürür ve her paketin bir kez işlendiğini doğrular.
+- `DEVRET:<sunucu>` komutu o sunucunun tüm shard'larını bırakmasını sağlar; sunucu kısa bir süre yeni shard almaz (boşaltma).
+- `N=1` iken anahtar adları ve davranış önceki sürümle aynıdır.
+
 ## Yapılandırma
 
 Tüm ayarlar ortam değişkenleriyle değiştirilebilir. Tam liste ve açıklamalar: [.env.example](.env.example). En önemlileri:
@@ -116,6 +137,7 @@ Tüm ayarlar ortam değişkenleriyle değiştirilebilir. Tam liste ve açıklama
 | `IHA_REDIS_SENTINEL` | boş | `host:26379,host2:26379` verilirse Redis de Sentinel ile yedekli olur |
 | `IHA_LIDER_KIRA_MS` | `3000` | Aktif sunucu bu süre sessiz kalırsa yedek devralır |
 | `IHA_HEARTBEAT_S` | `1.0` | Heartbeat / kira yenileme aralığı |
+| `IHA_SHARD_SAYISI` | `1` | İHA'ların bölüneceği shard sayısı (her shard'ın ayrı lideri olur) |
 | `IHA_LOG_JSON` | `0` | `1` ise loglar JSON satırları olarak basılır |
 
 ## Anomali tespiti

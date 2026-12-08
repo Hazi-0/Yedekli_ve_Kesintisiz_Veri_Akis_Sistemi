@@ -149,7 +149,7 @@ class SunucuKarti(ctk.CTkFrame):
     def guncelle(self, s: Any, lider: str | None) -> None:
         rol = s.rol
         metin = {"AKTIF": "AKTİF", "YEDEK": "YEDEK", CEVRIMDISI: "ÇEVRİMDIŞI"}.get(rol, rol)
-        if rol == "AKTIF" and lider == s.id:
+        if rol == "AKTIF" and s.id in (lider or "").split(", "):
             metin += " ★"
         self.rol.configure(text=metin, fg_color=RENK_ROL.get(rol, "#444"))
         if s.cevrimici:
@@ -159,6 +159,8 @@ class SunucuKarti(ctk.CTkFrame):
                 f"Kayıp: {s.kayip}",
                 f"Heartbeat: {s.gecikme_s:.1f} s önce",
             ]
+            if getattr(s, "shardlar", None) and lider and "," in lider:
+                satirlar.append("Shard: " + ",".join(map(str, s.shardlar)))
             self.detay.configure(text="\n".join(satirlar))
         else:
             self.detay.configure(text="Heartbeat yok")

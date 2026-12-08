@@ -164,10 +164,11 @@ function kartlar() {
     const kart = document.createElement("div"); kart.className = "kart";
     const ad = document.createElement("div"); ad.className = "ad"; ad.textContent = s.id.toUpperCase();
     const rol = document.createElement("div"); rol.className = "rol";
-    rol.textContent = ({ AKTIF: "AKTİF", YEDEK: "YEDEK", CEVRIMDISI: "ÇEVRİMDIŞI" }[s.rol] || s.rol) + (k.lider === s.id ? " ★" : "");
+    rol.textContent = ({ AKTIF: "AKTİF", YEDEK: "YEDEK", CEVRIMDISI: "ÇEVRİMDIŞI" }[s.rol] || s.rol) + ((k.lider || "").split(", ").includes(s.id) ? " ★" : "");
     rol.style.background = RENK_ROL[s.rol] || "var(--gri)";
     const detay = document.createElement("div"); detay.className = "detay";
-    detay.innerText = s.cevrimici ? `İşlenen: ${s.islenen}\nAnomali: ${s.anomali}\nKayıp: ${s.kayip}\nHeartbeat: ${s.gecikme_s.toFixed(1)} s önce` : "Heartbeat yok";
+    detay.innerText = s.cevrimici ? `İşlenen: ${s.islenen}\nAnomali: ${s.anomali}\nKayıp: ${s.kayip}\nHeartbeat: ${s.gecikme_s.toFixed(1)} s önce` +
+      ((k.shard_sayisi || 1) > 1 ? `\nShard: ${(s.shardlar || []).join(",") || "-"}` : "") : "Heartbeat yok";
     kart.append(ad, rol, document.createElement("br"), detay);
     return kart;
   }));
@@ -279,7 +280,10 @@ $("btnOrtala").onclick = () => { if (harita.mod === "harita") haritaOrtala(); };
 
 function ciz() {
   const m = mod(), r = $("mod"); r.textContent = m; r.style.background = RENK_MOD[m] || "var(--gri)";
-  $("lider").textContent = "Lider: " + (durum.kume.lider || "YOK");
+  const ks = durum.kume;
+  $("lider").textContent = (ks.shard_sayisi || 1) > 1
+    ? `Shard liderleri: ${Object.entries(ks.shard_liderleri || {}).map(([n, l]) => `${n}:${l || "YOK"}`).join("  ")}`
+    : "Lider: " + (ks.lider || "YOK");
   const d = durum.ihalar[durum.secili];
   if (d) {
     for (const k of ["hiz", "irtifa", "batarya", "seq"]) if (k in d.veri) $("d-" + k).textContent = d.veri[k];
