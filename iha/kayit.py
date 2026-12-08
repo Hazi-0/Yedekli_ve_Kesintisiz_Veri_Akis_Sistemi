@@ -85,8 +85,16 @@ def disa_aktar(r: Any, yol: str | Path, adet: int | None = None) -> int:
     return n
 
 
-def tekrar_oynat(r: Any, yol: str | Path, hiz_carpani: float = 1.0, simdiki_zaman: bool = True) -> int:
+def tekrar_oynat(
+    r: Any,
+    yol: str | Path,
+    hiz_carpani: float = 1.0,
+    simdiki_zaman: bool = True,
+    shard_sayisi: int | None = None,
+) -> int:
     """Kaydedilmiş bir uçuşu telemetri akışına yeniden gönderir."""
+    if shard_sayisi is None:
+        shard_sayisi = cfg.Ayarlar().shard_sayisi
     with open(yol, newline="", encoding="utf-8") as f:
         satirlar = list(csv.DictReader(f))
     n = 0
@@ -112,7 +120,7 @@ def tekrar_oynat(r: Any, yol: str | Path, hiz_carpani: float = 1.0, simdiki_zama
         if simdiki_zaman:
             paket["ts"] = time.time()
         govde = tm.kodla(paket)
-        r.xadd(cfg.STREAM_TELEMETRI, {"veri": govde})
+        r.xadd(cfg.telemetri_stream(tm.iha_kimligi(paket), shard_sayisi), {"veri": govde})
         r.publish(cfg.KANAL_TELEMETRI, govde)
         n += 1
     return n

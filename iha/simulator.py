@@ -167,7 +167,7 @@ class Yayinci:
         govde = tm.kodla(paket)
         pipe = self.r.pipeline(transaction=False)
         pipe.xadd(
-            cfg.STREAM_TELEMETRI,
+            cfg.telemetri_stream(tm.iha_kimligi(paket), self.ayarlar.shard_sayisi),
             {"veri": govde},
             maxlen=self.ayarlar.failover.stream_maxlen,
             approximate=True,

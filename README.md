@@ -10,11 +10,12 @@ Amaç, komuta-kontrol sistemlerinde verinin nasıl kesintisiz akması gerektiği
 
 - **Gerçek aktif/yedek mimari:** Sunucular Redis'te süreli bir kilit (kira) için yarışır. Kilidi tutan AKTİF olur. Aktif sunucu ölürse kira dolar ve yedek birkaç saniye içinde devralır.
 - **Sıfır veri kaybı, tam olarak bir kez işleme:** Telemetri Redis Stream'e yazılır ve tüketici grubu ile okunur. Sonuç ve onay (`XACK`) tek bir atomik işlemle yazılır. Ölen sunucunun yarım kalan paketleri yeni lider tarafından `XAUTOCLAIM` ile devralınır. Donmuş eski bir lider uyansa bile yazamaz (fencing). `kill -9` ile yapılan kaos testi bunu doğrular.
+- **Yatay ölçekleme (bölümleme):** `IHA_SHARD_SAYISI=4` ile İHA'lar 4 shard'a ayrılır; her shard'ın kendi stream'i ve lideri vardır. Sunucular shard'ları kendi aralarında paylaşır, yeni katılan sunucuya yük otomatik devredilir, ölen sunucunun shard'ları kalanlara dağılır. Ayrıntı aşağıda.
 - **Birden fazla İHA:** `--iha-sayisi 3` ile filo simülasyonu; her İHA ayrı izlenir, arayüzde menüden seçilir.
 - **Simülatör tarafında tampon:** Redis'e ulaşılamazsa paketler yerelde biriktirilir ve bağlantı dönünce sırasıyla gönderilir.
 - **Çok katmanlı anomali tespiti:** sınır kontrolü, değişim hızı, konum sıçraması (haversine), batarya davranışı, kayıp/tekrar/sırası bozuk paket, düşük batarya ve EWMA z-skoru ile istatistiksel tespit.
 - **Arayüz:** sunucuların gerçek rolleri, sistem modu (NORMAL / YEDEKSİZ / DEGRADE / DURDURULDU), canlı grafikler, olay günlüğü, onaylı acil STOP, failover tatbikatı, CSV uçuş kaydı. Hiç sunucu kalmasa bile arayüz ham veriyi kendisi doğrulamaya devam eder.
-- **Web arayüzü:** `python -m iha web` ile tarayıcıdan canlı izleme (Server-Sent Events): sunucu kartları, grafikler, rota, olay günlüğü ve anahtarla korunan komut butonları. Ek bağımlılık gerektirmez.
+- **Web arayüzü:** `python -m iha web` ile tarayıcıdan canlı izleme (Server-Sent Events): sunucu kartları, grafikler, olay günlüğü, anahtarla korunan komut butonları ve **harita üzerinde rota** (OpenStreetMap altlığı, Leaflet gömülü). İnternet yoksa ya da `IHA_HARITA_KATMANI=kapali` verilirse çevrimdışı çizime geçer; kendi karo sunucunuz `IHA_HARITA_KATMANI=https://.../{z}/{x}/{y}.png` ile verilebilir. Ek Python bağımlılığı gerektirmez.
 - **Ağ kaosu testi:** `python -m iha kaos` Redis önüne gecikme ekleyen, bağlantıları rastgele koparan ve ağı periyodik olarak bölen bir vekil koyar. Otomatik test bu koşullar altında her paketin tam olarak bir kez işlendiğini doğrular.
 - **İzleme:** Prometheus + Grafana panosu ve uyarı kuralları (lider yok, iki lider, yedek yok, paket kaybı, sık failover) `docker compose --profile izleme up` ile gelir. Arayüzde İHA rotaları harita benzeri bir sekmede çizilir.
 - **Operasyon:** `/saglik` ve `/metrikler` (Prometheus) uç noktaları, Docker Compose, terminal izleme aracı, uçuş kaydını dışa aktarma ve yeniden oynatma, Redis Sentinel desteği.
@@ -88,8 +89,43 @@ Hepsi `python -m iha <komut>` ile de çalışır:
 | `web [--host 127.0.0.1] [--port 8080]` | Tarayıcı arayüzü (komutlar dışarıdan `IHA_WEB_TOKEN` ile) |
 | `izle [--json] [--olaylar 20]` | Küme durumunu terminalde izler |
 | `komut stop` / `komut devam` / `komut devret [--hedef sunucu-1]` | Acil durdurma, devam, manuel failover |
+| `guvenlik --cikti guvenlik [--tls] [--docker]` | Rol başına ACL kullanıcıları, parolalar ve TLS sertifikaları üretir |
 | `kaos --hedef 127.0.0.1:6379 --dinle 127.0.0.1:6380 [--gecikme-ms 20] [--kopar-olasilik 0.05] [--bolunme 30:5]` | Redis önünde ağ arızası enjekte eden vekil |
 | `kayit disa-aktar ucus.csv` / `kayit oynat ucus.csv [--hiz 5]` | İşlenmiş akışı CSV'ye yaz / kaydı yeniden oynat |
+
+## Güvenlik (Redis ACL + TLS)
+
+```bash
+python -m iha guvenlik --cikti guvenlik --tls --docker
+docker compose -f docker-compose.yml -f docker-compose.guvenli.yml up --build
+```
+
+- Her bileşen kendi kullanıcısıyla bağlanır ve yalnızca işi için gerekeni yapabilir. **simulator** yalnızca telemetri akışına yazar. **sunucu** `iha:*` anahtarlarında çalışır; FLUSHALL, CONFIG, KEYS gibi komutlar yasaktır. **izleyici** (arayüz, web, komut aracı) durumu okur ve komut gönderebilir ama telemetri yazamaz.
+- `default` kullanıcı kapalıdır. Parolalar ACL dosyasında yalnızca SHA-256 özetiyle durur.
+- TLS karşılıklı doğrulamalıdır: istemci sertifikası olmayan bağlanamaz, düz TCP kapalıdır.
+- Testler gerçek `redis-server` ile her rolün işini yapabildiğini ve yetkisiz komutların reddedildiğini doğrular.
+
+Ortam değişkenleri: `IHA_REDIS_USERNAME`, `IHA_REDIS_PASSWORD`, `IHA_REDIS_TLS=1`, `IHA_REDIS_TLS_CA`, `IHA_REDIS_TLS_CERT`, `IHA_REDIS_TLS_KEY`.
+
+## Yatay ölçekleme (bölümleme)
+
+Varsayılan kurulumda tek lider tüm İHA'ları işler, diğer sunucular yedekte bekler. Filo büyüdüğünde İHA'lar shard'lara bölünebilir:
+
+```bash
+export IHA_SHARD_SAYISI=4          # simülatör ve tüm sunucularda aynı olmalı
+python -m iha sunucu --id sunucu-1 &
+python -m iha sunucu --id sunucu-2 &
+python -m iha sunucu --id sunucu-3 &
+python -m iha simulator --iha-sayisi 12
+python -m iha izle                  # shard liderlerini gösterir
+```
+
+- Her İHA `crc32(iha_id) % N` ile bir shard'a düşer ve telemetrisi `iha:telemetri:<k>` stream'ine yazılır. Her shard'ın ayrı lider kilidi (`iha:lider:<k>`), dönem sayacı ve dedektörü vardır. Aynı İHA'nın paketleri hep aynı shard'da, sırasıyla işlenir.
+- Her sunucu en fazla `ceil(N / canlı sunucu)` shard alır. Bir sunucu diğerinden 2 veya daha fazla shard tutuyorsa fazlasını bırakır; yeni katılan sunucu bunları alır. `IHA_DENGELEME_S` iki dengeleme adımı arasındaki süredir.
+- Bir sunucu ölünce kirası dolan shard'lar diğerlerine geçer. Kota dolu olsa bile uzun süre lidersiz kalan shard'ı herhangi bir sunucu alır: erişilebilirlik dengeden önce gelir.
+- Tam olarak bir kez işleme, fencing ve devralma her shard'da ayrı ayrı geçerlidir. Gerçek `redis-server` ile yapılan test 3 sunucu ve 4 shard'lı kümede bir sunucuyu `kill -9` ile öldürür ve her paketin bir kez işlendiğini doğrular.
+- `DEVRET:<sunucu>` komutu o sunucunun tüm shard'larını bırakmasını sağlar; sunucu kısa bir süre yeni shard almaz (boşaltma).
+- `N=1` iken anahtar adları ve davranış önceki sürümle aynıdır.
 
 ## Yapılandırma
 
@@ -101,6 +137,7 @@ Tüm ayarlar ortam değişkenleriyle değiştirilebilir. Tam liste ve açıklama
 | `IHA_REDIS_SENTINEL` | boş | `host:26379,host2:26379` verilirse Redis de Sentinel ile yedekli olur |
 | `IHA_LIDER_KIRA_MS` | `3000` | Aktif sunucu bu süre sessiz kalırsa yedek devralır |
 | `IHA_HEARTBEAT_S` | `1.0` | Heartbeat / kira yenileme aralığı |
+| `IHA_SHARD_SAYISI` | `1` | İHA'ların bölüneceği shard sayısı (her shard'ın ayrı lideri olur) |
 | `IHA_LOG_JSON` | `0` | `1` ise loglar JSON satırları olarak basılır |
 
 ## Anomali tespiti

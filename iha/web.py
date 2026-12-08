@@ -122,8 +122,35 @@ class Yayinlayici:
                         pass
 
 
+VARSAYILAN_HARITA = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+STATIK_TURLER = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png"}
+
+
 def _sayfa() -> bytes:
     return resources.files("iha").joinpath("web_static/index.html").read_bytes()
+
+
+def _statik(yol: str) -> tuple[bytes, str] | None:
+    """``/vendor/...`` altındaki gömülü dosyaları güvenli şekilde döner."""
+    parcalar = [p for p in yol.split("/") if p]
+    if len(parcalar) < 2 or parcalar[0] != "vendor" or any(p in ("..", ".") or "\\" in p for p in parcalar):
+        return None
+    uzanti = "." + parcalar[-1].rsplit(".", 1)[-1] if "." in parcalar[-1] else ""
+    if uzanti not in STATIK_TURLER:
+        return None
+    dosya = resources.files("iha").joinpath("web_static", *parcalar)
+    if not dosya.is_file():
+        return None
+    return dosya.read_bytes(), STATIK_TURLER[uzanti]
+
+
+def harita_ayarlari() -> dict[str, str]:
+    """Rota için harita altlığı. ``IHA_HARITA_KATMANI=kapali`` ile kapatılır (çevrimdışı)."""
+    katman = os.environ.get("IHA_HARITA_KATMANI", VARSAYILAN_HARITA)
+    if katman.lower() in ("", "kapali", "0", "off"):
+        return {"katman": "", "atif": ""}
+    atif = os.environ.get("IHA_HARITA_ATIF", "© OpenStreetMap katkıda bulunanlar")
+    return {"katman": katman, "atif": atif}
 
 
 def isleyici_olustur(
@@ -162,8 +189,11 @@ def isleyici_olustur(
                         "bagli": yayinlayici.bagli,
                         "kume": yayinlayici.son_kume,
                         "komut_yetkili": token is not None or self._yerel(),
+                        "harita": harita_ayarlari(),
                     },
                 )
+            elif yol.startswith("/vendor/") and (statik := _statik(yol)) is not None:
+                self._gonder(200, statik[1], statik[0])
             else:
                 self._gonder(404, "text/plain; charset=utf-8", b"bulunamadi\n")
 

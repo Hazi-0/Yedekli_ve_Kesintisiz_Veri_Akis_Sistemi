@@ -52,7 +52,7 @@ def redis_sunucu():
     p.wait(5)
 
 
-def baslat(port: int, *arg: str, kira_ms: str = "1000") -> subprocess.Popen:
+def baslat(port: int, *arg: str, kira_ms: str = "1000", **ek_env: str) -> subprocess.Popen:
     env = {
         **os.environ,
         "IHA_REDIS_PORT": str(port),
@@ -62,6 +62,7 @@ def baslat(port: int, *arg: str, kira_ms: str = "1000") -> subprocess.Popen:
         "IHA_SAHIPLEN_MS": "500",
         "IHA_LOG": "WARNING",
         "PYTHONPATH": str(KOK),
+        **ek_env,
     }
     return subprocess.Popen([sys.executable, "-m", "iha", *arg], env=env, cwd=KOK)
 
@@ -107,6 +108,49 @@ def test_kill9_failover_veri_kaybi_yok(redis_sunucu):
         assert r.xpending("iha:telemetri", "isleyiciler")["pending"] == 0
         olaylar = [json.loads(o)["tur"] for o in r.lrange("iha:olay_gecmisi", 0, -1)]
         assert "FAILOVER" in olaylar
+    finally:
+        for p in surecler.values():
+            if p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+
+
+def test_bolumlenmis_kume_kill9_veri_kaybi_yok(redis_sunucu):
+    """4 shard, 3 sunucu: shard'lar paylaşılır; bir sunucu ``kill -9`` ile
+    ölünce shard'ları diğerlerine geçer, hiçbir paket kaybolmaz/tekrarlanmaz."""
+    port, r = redis_sunucu
+    shard = {"IHA_SHARD_SAYISI": "4", "IHA_DENGELEME_S": "0.5"}
+    surecler = {sid: baslat(port, "sunucu", "--id", sid, **shard) for sid in ("sunucu-1", "sunucu-2", "sunucu-3")}
+
+    def liderler():
+        return [r.get(f"iha:lider:{k}") for k in range(4)]
+
+    try:
+        assert bekle(lambda: all(liderler()) and len(set(liderler())) == 3), f"dağılmadı: {liderler()}"
+        ADET, IHA = 100, 6
+        sim_arg = ["--periyot", "0.05", "--adet", str(ADET), "--seed", "5", "--iha-sayisi", str(IHA)]
+        sim = baslat(port, "simulator", *sim_arg, **shard)
+        surecler["simulator"] = sim
+        assert bekle(lambda: r.xlen("iha:islenmis") >= 60)
+        kurban = max(set(liderler()), key=liderler().count)
+        surecler[kurban].send_signal(signal.SIGKILL)
+        surecler[kurban].wait(5)
+        assert bekle(lambda: all(liderler()) and kurban not in liderler()), "shard'lar devralınmadı"
+        sim.wait(30)
+
+        beklenen = {(f"IHA-{i}", s) for i in range(1, IHA + 1) for s in range(1, ADET + 1)}
+
+        def islenenler():
+            return [(v["iha_id"], v["seq"]) for v in (json.loads(x["veri"]) for _, x in r.xrange("iha:islenmis"))]
+
+        assert bekle(lambda: set(islenenler()) == beklenen, 20), f"eksik: {len(beklenen - set(islenenler()))}"
+        assert len(islenenler()) == len(beklenen), "tekrar işlenen paket var"
+        assert r.xlen("iha:telemetri") == 0, "N>1 iken eski tek stream kullanılmamalı"
+        for k in range(4):
+            assert r.xpending(f"iha:telemetri:{k}", "isleyiciler")["pending"] == 0
     finally:
         for p in surecler.values():
             if p.poll() is None:

@@ -12,6 +12,7 @@ KOMUTLAR = {
     "izle": ("iha.izleme", "Küme durumunu terminalde izle"),
     "kayit": ("iha.kayit", "Uçuş kaydını dışa aktar / yeniden oynat"),
     "komut": ("iha.komut", "Sisteme komut gönder (stop, devam, devret)"),
+    "guvenlik": ("iha.guvenlik", "Redis ACL kullanıcıları ve TLS sertifikaları üret"),
     "kaos": ("iha.kaos", "Redis önünde gecikme/kopma/bölünme enjekte eden vekil"),
 }
 

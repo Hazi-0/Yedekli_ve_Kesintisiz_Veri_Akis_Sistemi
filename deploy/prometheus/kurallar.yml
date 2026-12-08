@@ -1,18 +1,19 @@
 groups:
   - name: iha
     rules:
+      # Bölümlemede (IHA_SHARD_SAYISI>1) her shard'ın tam bir lideri olmalı.
       - alert: LiderYok
-        expr: sum(iha_aktif) == 0
+        expr: sum(iha_shard_lider) < max(iha_shard_sayisi)
         for: 10s
         labels: {seviye: kritik}
         annotations:
-          ozet: "Hiçbir sunucu AKTİF değil; telemetri işlenmiyor."
+          ozet: "En az bir shard'ın lideri yok; o İHA'ların telemetrisi işlenmiyor."
       - alert: BirdenFazlaLider
-        expr: sum(iha_aktif) > 1
+        expr: max(sum by (shard) (iha_shard_lider)) > 1
         for: 10s
         labels: {seviye: kritik}
         annotations:
-          ozet: "Aynı anda birden fazla sunucu kendini AKTİF sanıyor."
+          ozet: "Aynı shard için birden fazla sunucu kendini AKTİF sanıyor."
       - alert: YedekYok
         expr: count(up{job="iha-sunucular"} == 1) < 2
         for: 30s
@@ -25,7 +26,7 @@ groups:
         annotations:
           ozet: "Son bir dakikada kayıp telemetri paketi tespit edildi."
       - alert: SikFailover
-        expr: sum(increase(iha_liderlik_toplam[10m])) > 3
+        expr: sum(increase(iha_liderlik_toplam[10m])) > 3 * max(iha_shard_sayisi)
         labels: {seviye: uyari}
         annotations:
           ozet: "10 dakikada 3'ten fazla liderlik değişimi; ağ veya sunucu kararsız olabilir."
