@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest>=7
+fakeredis>=2.20
+ruff>=0.5

@@ -38,3 +38,8 @@ dist/
 .coverage
 htmlcov/
 
+
+### Uçuş kayıtları
+kayitlar/
+*.csv
+!.env.example

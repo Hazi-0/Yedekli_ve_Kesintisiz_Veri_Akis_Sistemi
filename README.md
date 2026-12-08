@@ -1,41 +1,135 @@
-# İHA Telemetrisi için Yedekli Veri Akışı Simülasyonu
+# İHA Telemetrisi için Yedekli ve Kesintisiz Veri Akışı
 
-Bir İHA'nın yer istasyonuna gönderdiği telemetri verisini simüle eden, bu veriyi **Redis Pub/Sub** üzerinden bir kontrol arayüzüne taşıyan ve gelen veride **anomali tespiti** yapan küçük bir Python projesi.
+[![CI](https://github.com/Hazi-0/Yedekli_ve_Kesintisiz_Veri_Akis_Sistemi/actions/workflows/ci.yml/badge.svg)](https://github.com/Hazi-0/Yedekli_ve_Kesintisiz_Veri_Akis_Sistemi/actions/workflows/ci.yml)
 
-Projeyi, komuta-kontrol sistemlerinde verinin nasıl kesintisiz akması gerektiğini ve bozuk verinin nasıl yakalanabileceğini denemek için yaptım.
+Bir İHA'nın yer istasyonuna gönderdiği telemetri verisini simüle eden, bu veriyi **Redis Streams** üzerinden **aktif/yedek iki sunucuya** taşıyan, aktif sunucu çöktüğünde **otomatik failover** yapan ve gelen veride **çok katmanlı anomali tespiti** yapan bir Python projesi.
 
-## Nasıl çalışıyor?
+Amaç, komuta-kontrol sistemlerinde verinin nasıl kesintisiz akması gerektiğini, bir sunucu öldüğünde hiçbir paketin kaybolmamasını ve bozuk verinin nasıl yakalanabileceğini göstermek.
 
+## Öne çıkanlar
+
+- **Gerçek aktif/yedek mimari:** Sunucular Redis'te süreli bir kilit (kira) için yarışır. Kilidi tutan AKTİF olur. Aktif sunucu ölürse kira dolar ve yedek birkaç saniye içinde devralır.
+- **Sıfır veri kaybı:** Telemetri Redis Stream'e yazılır ve tüketici grubu ile okunur. Paket ancak işlendikten sonra onaylanır (`XACK`). Ölen sunucunun yarım kalan paketleri yeni lider tarafından `XAUTOCLAIM` ile devralınır. `kill -9` ile yapılan kaos testi bunu doğrular.
+- **Simülatör tarafında tampon:** Redis'e ulaşılamazsa paketler yerelde biriktirilir ve bağlantı dönünce sırasıyla gönderilir.
+- **Çok katmanlı anomali tespiti:** sınır kontrolü, değişim hızı, konum sıçraması (haversine), batarya davranışı, kayıp/tekrar/sırası bozuk paket, düşük batarya.
+- **Arayüz:** sunucuların gerçek rolleri, sistem modu (NORMAL / YEDEKSİZ / DEGRADE / DURDURULDU), canlı grafikler, olay günlüğü, onaylı acil STOP, failover tatbikatı, CSV uçuş kaydı. Hiç sunucu kalmasa bile arayüz ham veriyi kendisi doğrulamaya devam eder.
+- **Operasyon:** `/saglik` ve `/metrikler` (Prometheus) uç noktaları, Docker Compose, terminal izleme aracı, uçuş kaydını dışa aktarma ve yeniden oynatma, Redis Sentinel desteği.
+
+## Mimari
+
+```mermaid
+flowchart LR
+    SIM[iha_simulator.py<br/>+ yerel tampon] -- XADD --> ST[(Redis Stream<br/>iha:telemetri)]
+    SIM -- PUBLISH --> CH1((ihasinyal))
+    ST -- XREADGROUP --> S1[sunucu-1<br/>AKTİF]
+    ST -. devralma .-> S2[sunucu-2<br/>YEDEK]
+    S1 <-- kira + heartbeat --> L[(iha:lider)]
+    S2 <-- kira + heartbeat --> L
+    S1 -- sonuç --> CH2((ihasinyal_islenmis))
+    S1 -- olay --> CH3((iha_olaylar))
+    CH2 --> UI[arayuz.py]
+    CH3 --> UI
+    CH1 -. degrade mod .-> UI
+    UI -- STOP / DEVAM --> ACIL((acil_durum))
+    UI -- DEVRET --> KOM((iha_komut))
+    ACIL --> SIM
+    KOM --> S1
 ```
-iha_simulator.py ──publish──▶ Redis [ihasinyal] ──subscribe──▶ arayuz.py
-arayuz.py        ──publish──▶ Redis [acil_durum]  (STOP mesajı)
-```
 
-- **`iha_simulator.py`**: Saniyede bir telemetri paketi üretir (hız, irtifa, batarya, konum) ve `ihasinyal` kanalına yayınlar. Değerler rastgele değil: hız ve irtifa, ivme ve tırmanış limitleriyle sınırlandırılmış birinci dereceden bir modelle değişiyor. Her 30 pakette bir bilerek anomali enjekte ediliyor (ani hız/irtifa sıçraması, konum sıçraması, batarya düşüşü). Redis bağlantısı koparsa çökmeden yeniden bağlanmayı bekliyor.
-- **`arayuz.py`**: CustomTkinter ile yazılmış kontrol arayüzü. Redis'i ayrı bir thread'de dinliyor, veriyi bir kuyruk üzerinden arayüze aktarıyor, böylece arayüz donmuyor. Veriyi aktif ve yedek sunucuyu temsil eden iki panelde gösteriyor.
-- **Anomali tespiti** iki katmanlı:
-  1. Sabit sınırlar: hız, irtifa ve batarya izin verilen aralıkta mı?
-  2. Değişim hızı: hız ve irtifadaki değişim, iki paket arasındaki zamana göre fiziksel olarak mümkün mü?
-- **Acil durum butonu**: `acil_durum` kanalına `STOP` mesajı yayınlıyor.
+Ayrıntılar: [docs/MIMARI.md](docs/MIMARI.md) · Yol haritası: [ROADMAP.md](ROADMAP.md)
 
-## Çalıştırma
+## Hızlı başlangıç
 
-Redis'in yerelde `6379` portunda çalışıyor olması gerekiyor.
+Redis 6.2+ gerekir (yerelde `6379` portunda).
 
 ```bash
 pip install -r requirements.txt
 
 # ayrı terminallerde:
+python server.py --id sunucu-1 --saglik-portu 8081
+python server.py --id sunucu-2 --saglik-portu 8082
 python iha_simulator.py
 python arayuz.py
 ```
 
-## Bilinen eksikler / sıradaki adımlar
+Bir sunucuyu `Ctrl+C` ile kapatın ya da süreci öldürün: diğeri devralır ve arayüzde olay günlüğüne `FAILOVER` düşer.
 
-- İki panel şimdilik aynı veri akışını gösteriyor. Gerçek bir aktif/yedek sunucu ayrımı ve otomatik geçiş (failover) henüz yok, `server.py` bunun için ayrıldı.
-- Simülatör `STOP` mesajını henüz dinlemiyor.
-- Hız birimi kodda yanlışlıkla `km/s` olarak geçiyor, doğrusu `km/sa`.
+### Docker ile
+
+```bash
+docker compose up --build            # redis + 2 sunucu + simülatör
+docker compose kill sunucu-1         # failover'ı izleyin
+docker compose run --rm izle         # terminalde canlı küme durumu
+python arayuz.py                     # arayüz yerelde, Redis 6379'a bağlanır
+```
+
+## Komutlar
+
+Hepsi `python -m iha <komut>` ile de çalışır:
+
+| Komut | Ne yapar |
+|---|---|
+| `simulator [--periyot 0.5] [--anomali-periyodu 30] [--adet N] [--seed S] [--stop-cikis]` | Telemetri üretir |
+| `sunucu --id sunucu-1 [--saglik-portu 8081] [--kira-ms 3000]` | Aktif/yedek işleme sunucusu |
+| `arayuz` | Komuta-kontrol arayüzü |
+| `izle [--json] [--olaylar 20]` | Küme durumunu terminalde izler |
+| `komut stop` / `komut devam` / `komut devret [--hedef sunucu-1]` | Acil durdurma, devam, manuel failover |
+| `kayit disa-aktar ucus.csv` / `kayit oynat ucus.csv [--hiz 5]` | İşlenmiş akışı CSV'ye yaz / kaydı yeniden oynat |
+
+## Yapılandırma
+
+Tüm ayarlar ortam değişkenleriyle değiştirilebilir. Tam liste ve açıklamalar: [.env.example](.env.example). En önemlileri:
+
+| Değişken | Varsayılan | Açıklama |
+|---|---|---|
+| `IHA_REDIS_HOST` / `IHA_REDIS_PORT` | `127.0.0.1` / `6379` | Redis adresi |
+| `IHA_REDIS_SENTINEL` | boş | `host:26379,host2:26379` verilirse Redis de Sentinel ile yedekli olur |
+| `IHA_LIDER_KIRA_MS` | `3000` | Aktif sunucu bu süre sessiz kalırsa yedek devralır |
+| `IHA_HEARTBEAT_S` | `1.0` | Heartbeat / kira yenileme aralığı |
+| `IHA_LOG_JSON` | `0` | `1` ise loglar JSON satırları olarak basılır |
+
+## Anomali tespiti
+
+| Katman | Örnek bulgu | Seviye |
+|---|---|---|
+| Format | Eksik alan, sayısal olmayan değer, bozuk JSON | KRİTİK |
+| Sınırlar | Hız 120–280 km/sa, irtifa 500–5200 m, batarya 0–100 % dışında | KRİTİK |
+| Değişim hızı | Hız > 25 (km/sa)/s, irtifa > 40 m/s | UYARI |
+| Konum | Kat edilen mesafe azami hızla gidilebilecekten fazla | UYARI |
+| Batarya | Şarj olmadan artış, saniyede %5'ten hızlı düşüş, %20 / %10 altı | UYARI / KRİTİK |
+| Sıra numarası | Kayıp paket (boşluk) | KRİTİK |
+| Sıra numarası | Tekrar eden veya sırası bozuk paket | UYARI |
+
+Simülatör 30 pakette bir bilerek anomali enjekte eder. Testler, normal uçuşta 400 paket boyunca hiç yanlış alarm üretilmediğini ve enjekte edilen anomalilerin yakalandığını doğrular.
+
+## Testler
+
+```bash
+pip install -r requirements-dev.txt
+pytest            # birim testleri + (redis-server kuruluysa) kill -9 kaos testi
+ruff check .
+```
+
+CI, her push ve PR'da Python 3.9, 3.11 ve 3.13 üzerinde testleri ve lint'i çalıştırır.
+
+## Proje yapısı
+
+```
+iha/
+  config.py          ortam değişkeniyle yapılandırma, kanal/anahtar adları
+  telemetri.py       paket şeması, doğrulama, haversine
+  anomali.py         çok katmanlı anomali dedektörü
+  simulator.py       uçuş modeli, yayıncı + tampon, STOP dinleyici
+  sunucu.py          lider seçimi, heartbeat, stream işleme, failover, sağlık/metrik
+  izleme.py          küme durumu + terminal izleyici
+  komut.py           stop / devam / devret
+  kayit.py           CSV kayıt, dışa aktarma, tekrar oynatma
+  arayuz.py          CustomTkinter arayüzü
+  arayuz_model.py    arayüzün GUI'den bağımsız mantığı
+arayuz.py, iha_simulator.py, server.py   geriye dönük uyumlu giriş noktaları
+tests/               pytest testleri
+```
 
 ## Kullanılanlar
 
-Python · Redis Pub/Sub · CustomTkinter · threading / queue
+Python · Redis Streams & Pub/Sub · CustomTkinter · threading / queue · pytest · fakeredis · Docker
