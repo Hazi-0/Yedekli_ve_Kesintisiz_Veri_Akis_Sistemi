@@ -116,6 +116,8 @@ def test_yeni_katilan_sunucuya_yuk_dengelenir(shard_ayarlar, fabrika, r):
     calistir([s1, s2], 3.0)
     assert dagilim([s1, s2]) == [2, 2]
     assert s1.dengeleme_sayisi >= 2
+    olaylar = [json.loads(o)["tur"] for o in r.lrange("iha:olay_gecmisi", 0, -1)]
+    assert olaylar.count("DENGELEME") >= 2 and "FAILOVER" not in olaylar
     gonder(r, 5)
     calistir([s1, s2], 0.3)
     assert len(islenen(r)) == len(IHALAR)

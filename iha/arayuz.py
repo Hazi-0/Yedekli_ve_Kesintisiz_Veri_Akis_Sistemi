@@ -51,7 +51,14 @@ RENK_MOD = {
     MOD_BAGLANTI_YOK: "#6B6B6B",
 }
 RENK_SEVIYE = {KRITIK: "#FF453A", UYARI: "#FFB020"}
-OLAY_RENK = {"FAILOVER": "#FF9F0A", "DEVRALMA": "#FF9F0A", "STOP": "#FF453A", "YEDEK": "#64B5F6", "LIDER": "#34C759"}
+OLAY_RENK = {
+    "FAILOVER": "#FF9F0A",
+    "DEVRALMA": "#FF9F0A",
+    "STOP": "#FF453A",
+    "YEDEK": "#64B5F6",
+    "LIDER": "#34C759",
+    "DENGELEME": "#64B5F6",
+}
 
 
 class Grafik(ctk.CTkFrame):

@@ -81,7 +81,7 @@ Tek Redis düğümü tek hata noktasıdır. `IHA_REDIS_SENTINEL` ayarlanırsa t�
 | `iha:islenmis` | Stream | İşlenmiş sonuç (`veri`, `sonuc`) |
 | `ihasinyal` | Pub/Sub | Ham telemetri |
 | `ihasinyal_islenmis` | Pub/Sub | İşlenmiş sonuç |
-| `iha_olaylar` | Pub/Sub | LIDER, FAILOVER, DEVRALMA, YEDEK, STOP, DEVAM, KAPANDI olayları |
+| `iha_olaylar` | Pub/Sub | LIDER, FAILOVER, DENGELEME, DEVRALMA, YEDEK, STOP, DEVAM, KAPANDI olayları |
 | `iha:olay_gecmisi` | List | Son 200 olay |
 | `acil_durum` | Pub/Sub | `STOP` / `DEVAM` |
 | `iha_komut` | Pub/Sub | `DEVRET` veya `DEVRET:<id>` |

@@ -136,18 +136,26 @@ class Shard:
         s = self.s
         onceki_lider = None
         self.donem = int(self.r.incr(self.a.donem))
-        son = self.r.hget(self.a.bilgi, "id")
+        son, dengeleme = self.r.hmget(self.a.bilgi, ["id", "dengeleme"])
         if son and son != s.id:
             onceki_lider = son
-        self.r.hset(self.a.bilgi, mapping={"id": s.id, "donem": self.donem, "zaman": time.time()})
+        self.r.hset(self.a.bilgi, mapping={"id": s.id, "donem": self.donem, "zaman": time.time(), "dengeleme": 0})
         self.rol = AKTIF
         self.lidersiz_ilk = 0.0
-        s.liderlik_sayisi += 1
+        planli = bool(onceki_lider) and dengeleme in ("1", b"1")
+        if planli:
+            s.dengeleme_ile_alinan += 1
+        else:
+            s.liderlik_sayisi += 1
         self._durumu_geri_yukle()
         ek: dict[str, Any] = {"donem": self.donem}
         if self.coklu:
             ek["shard"] = self.no
-        if onceki_lider:
+        if planli:
+            mesaj = f"Yük dengeleme{self.etiket}: {onceki_lider} -> {s.id} (dönem {self.donem})"
+            log.info(mesaj)
+            olay_yayinla(self.r, "DENGELEME", s.id, mesaj, onceki=onceki_lider, **ek)
+        elif onceki_lider:
             mesaj = f"FAILOVER{self.etiket}: {onceki_lider} -> {s.id} (dönem {self.donem})"
             log.warning(mesaj)
             olay_yayinla(self.r, "FAILOVER", s.id, mesaj, onceki=onceki_lider, **ek)
@@ -189,8 +197,12 @@ class Shard:
                 ek["shard"] = self.no
             olay_yayinla(self.r, "YEDEK", self.s.id, f"{self.s.id} YEDEK oldu{self.etiket}: {neden}", **ek)
 
-    def birak(self, neden: str, bekle_s: float | None = None) -> None:
-        """Liderliği gönüllü bırakır (kapanış, devretme veya dengeleme)."""
+    def birak(self, neden: str, bekle_s: float | None = None, dengeleme: bool = False) -> None:
+        """Liderliği gönüllü bırakır (kapanış, devretme veya dengeleme).
+
+        Dengeleme için bırakılan shard'ı alan sunucu bunu FAILOVER değil
+        DENGELEME olayı olarak bildirir (sık failover uyarısını tetiklemez).
+        """
         if self.r is None or self.rol != AKTIF:
             return
         try:
@@ -199,6 +211,7 @@ class Shard:
                 if pipe.get(self.a.lider) == self.s.id:
                     pipe.multi()
                     pipe.delete(self.a.lider)
+                    pipe.hset(self.a.bilgi, "dengeleme", int(dengeleme))
                     pipe.execute()
                 else:
                     pipe.unwatch()
@@ -410,6 +423,7 @@ class Sunucu:
         self.reddedilen_yazma = 0
         self.atlanan_tekrar = 0
         self.dengeleme_sayisi = 0
+        self.dengeleme_ile_alinan = 0
         self.redis_bagli = False
 
     # --- tek shard'lı kullanım ve testler için kısayollar ---------------------
@@ -574,7 +588,7 @@ class Sunucu:
             self._son_dengeleme = simdi
             sh = self.lider_shardlar[-1]
             self.dengeleme_sayisi += 1
-            sh.birak("Yük dengeleme", bekle_s=bekleme * 2)
+            sh.birak("Yük dengeleme", bekle_s=bekleme * 2, dengeleme=True)
 
     def liderligi_birak(self, neden: str, bekle_s: float | None = None) -> None:
         """Tüm shard'ların liderliğini gönüllü bırakır (kapanış veya devretme)."""
@@ -687,6 +701,12 @@ class Sunucu:
             "# HELP iha_lider_shard Sunucunun lideri olduğu shard sayısı",
             "# TYPE iha_lider_shard gauge",
             f"iha_lider_shard{{{etiket}}} {len(self.lider_shardlar)}",
+            "# HELP iha_shard_sayisi Kümedeki shard sayısı",
+            "# TYPE iha_shard_sayisi gauge",
+            f"iha_shard_sayisi{{{etiket}}} {len(self.shardlar)}",
+            "# HELP iha_shard_lider Sunucu bu shard'ın lideri ise 1",
+            "# TYPE iha_shard_lider gauge",
+            *(f'iha_shard_lider{{{etiket},shard="{sh.no}"}} {int(sh.rol == AKTIF)}' for sh in self.shardlar),
             "# TYPE iha_redis_bagli gauge",
             f"iha_redis_bagli{{{etiket}}} {1 if self.redis_bagli else 0}",
             "# TYPE iha_islenen_paket_toplam counter",
@@ -695,6 +715,7 @@ class Sunucu:
             f"iha_anomali_toplam{{{etiket}}} {self.anomali_sayisi}",
             "# TYPE iha_kayip_paket_toplam counter",
             f"iha_kayip_paket_toplam{{{etiket}}} {self.kayip_paket}",
+            "# HELP iha_liderlik_toplam Planlı dengeleme dışında liderlik alma sayısı",
             "# TYPE iha_liderlik_toplam counter",
             f"iha_liderlik_toplam{{{etiket}}} {self.liderlik_sayisi}",
             "# TYPE iha_reddedilen_yazma_toplam counter",
@@ -707,6 +728,8 @@ class Sunucu:
             f"iha_sahiplenilen_paket_toplam{{{etiket}}} {self.sahiplenilen}",
             "# TYPE iha_dengeleme_toplam counter",
             f"iha_dengeleme_toplam{{{etiket}}} {self.dengeleme_sayisi}",
+            "# TYPE iha_dengeleme_ile_alinan_toplam counter",
+            f"iha_dengeleme_ile_alinan_toplam{{{etiket}}} {self.dengeleme_ile_alinan}",
         ]
         return "\n".join(satirlar) + "\n"
 
