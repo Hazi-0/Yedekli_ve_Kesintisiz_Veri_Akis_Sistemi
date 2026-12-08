@@ -48,6 +48,7 @@ ANAHTAR_LIDER = "iha:lider"
 ANAHTAR_LIDER_DONEMI = "iha:lider_donemi"
 ANAHTAR_SON_SEQ = "iha:son_seq"
 ANAHTAR_SON_SEQ_IHA = "iha:son_seq_iha"  # hash: iha_id -> son işlenen seq
+ONEK_ISLENEN = "iha:islenen:"  # sorted set: <iha_id>:<oturum> -> işlenmiş seq'ler (tekrar ayıklama)
 ANAHTAR_SUNUCU_ONEK = "iha:sunucu:"
 ANAHTAR_SUNUCU_KUMESI = "iha:sunucular"
 ANAHTAR_SISTEM_DURUMU = "iha:sistem_durumu"  # "CALISIYOR" | "DURDURULDU"

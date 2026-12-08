@@ -26,12 +26,14 @@
 - [x] Fencing: eski liderin yazması `WATCH iha:lider` ile engelleniyor
 - [x] Birden fazla İHA: `iha_id`, İHA başına dedektör ve sıra takibi, arayüzde İHA seçimi
 - [x] İstatistiksel anomali tespiti (EWMA z-skoru)
+- [x] Üreticinin tekrar gönderdiği paketlerin ayıklanması (`iha_id`, `oturum`, `seq` kümesi)
+- [x] Ağ kaos aracı ve kaos altında tam-bir-kez testi
+- [x] Prometheus + Grafana panosu ve uyarı kuralları
+- [x] Arayüzde rota görünümü
 
 ## Sıradakiler
 
 - [ ] Çok sayıda İHA'da yatay ölçekleme: İHA'ları sunucular arasında bölümleme
-- [ ] Harita görünümü (tkintermapview) ve uçuş rotası
-- [ ] Grafana panosu ve Prometheus yapılandırma örneği
+- [ ] Rota görünümüne gerçek harita altlığı (tkintermapview)
 - [ ] TLS ve ACL ile Redis kimlik doğrulaması
 - [ ] Web tabanlı arayüz (FastAPI + WebSocket) ile uzaktan izleme
-- [ ] Ağ gecikmesi ve paket kaybı enjekte eden kaos aracı

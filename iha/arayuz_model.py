@@ -8,6 +8,7 @@ from __future__ import annotations
 import collections
 import json
 import logging
+import math
 import queue
 import threading
 import time
@@ -257,3 +258,35 @@ class RedisDinleyici(threading.Thread):
         tur = {cfg.KANAL_ISLENMIS: "islenmis", cfg.KANAL_TELEMETRI: "ham", cfg.KANAL_OLAYLAR: "olay"}.get(kanal)
         if tur:
             self.kuyruk.put((tur, veri))
+
+
+def rota_projeksiyonu(
+    rotalar: dict[str, list[tuple[float, float, bool]]], genislik: float, yukseklik: float, kenar: float = 12.0
+) -> tuple[dict[str, list[tuple[float, float, bool]]], float]:
+    """Enlem/boylam rotalarını tuval koordinatlarına çevirir.
+
+    Tüm rotalar aynı ölçekle sığdırılır; boylam, enlemin kosinüsüyle
+    düzeltilir, böylece şekiller bozulmaz. Kuzey yukarıdadır.
+    Dönen ikinci değer, piksel başına kilometredir (ölçek çubuğu için).
+    """
+    noktalar = [(x, y) for r in rotalar.values() for x, y, _ in r]
+    if not noktalar:
+        return {}, 0.0
+    enlemler = [p[0] for p in noktalar]
+    boylamlar = [p[1] for p in noktalar]
+    orta_enlem = (min(enlemler) + max(enlemler)) / 2
+    kx = math.cos(math.radians(orta_enlem))  # boylam derecesinin enleme oranı
+    en_aralik = max(1e-6, max(enlemler) - min(enlemler))
+    boy_aralik = max(1e-6, (max(boylamlar) - min(boylamlar)) * kx)
+    olcek = min((genislik - 2 * kenar) / boy_aralik, (yukseklik - 2 * kenar) / en_aralik)
+    # ortala
+    ox = kenar + ((genislik - 2 * kenar) - boy_aralik * olcek) / 2
+    oy = kenar + ((yukseklik - 2 * kenar) - en_aralik * olcek) / 2
+    cikti: dict[str, list[tuple[float, float, bool]]] = {}
+    for ad, rota in rotalar.items():
+        cikti[ad] = [
+            (ox + (y - min(boylamlar)) * kx * olcek, oy + (max(enlemler) - x) * olcek, anomali)
+            for x, y, anomali in rota
+        ]
+    km_per_piksel = 111.0 / olcek if olcek > 0 else 0.0
+    return cikti, km_per_piksel

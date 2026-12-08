@@ -14,6 +14,8 @@ Amaç, komuta-kontrol sistemlerinde verinin nasıl kesintisiz akması gerektiği
 - **Simülatör tarafında tampon:** Redis'e ulaşılamazsa paketler yerelde biriktirilir ve bağlantı dönünce sırasıyla gönderilir.
 - **Çok katmanlı anomali tespiti:** sınır kontrolü, değişim hızı, konum sıçraması (haversine), batarya davranışı, kayıp/tekrar/sırası bozuk paket, düşük batarya ve EWMA z-skoru ile istatistiksel tespit.
 - **Arayüz:** sunucuların gerçek rolleri, sistem modu (NORMAL / YEDEKSİZ / DEGRADE / DURDURULDU), canlı grafikler, olay günlüğü, onaylı acil STOP, failover tatbikatı, CSV uçuş kaydı. Hiç sunucu kalmasa bile arayüz ham veriyi kendisi doğrulamaya devam eder.
+- **Ağ kaosu testi:** `python -m iha kaos` Redis önüne gecikme ekleyen, bağlantıları rastgele koparan ve ağı periyodik olarak bölen bir vekil koyar. Otomatik test bu koşullar altında her paketin tam olarak bir kez işlendiğini doğrular.
+- **İzleme:** Prometheus + Grafana panosu ve uyarı kuralları (lider yok, iki lider, yedek yok, paket kaybı, sık failover) `docker compose --profile izleme up` ile gelir. Arayüzde İHA rotaları harita benzeri bir sekmede çizilir.
 - **Operasyon:** `/saglik` ve `/metrikler` (Prometheus) uç noktaları, Docker Compose, terminal izleme aracı, uçuş kaydını dışa aktarma ve yeniden oynatma, Redis Sentinel desteği.
 
 ## Mimari
@@ -62,7 +64,12 @@ docker compose up --build            # redis + 2 sunucu + simülatör
 docker compose kill sunucu-1         # failover'ı izleyin
 docker compose run --rm izle         # terminalde canlı küme durumu
 python arayuz.py                     # arayüz yerelde, Redis 6379'a bağlanır
+
+docker compose --profile izleme up --build                          # + Prometheus (9090) ve Grafana (3000)
+docker compose -f docker-compose.yml -f docker-compose.kaos.yml up  # ağ kaosu altında çalıştır
 ```
+
+![Grafana panosu](docs/grafana.png)
 
 ## Komutlar
 
@@ -75,6 +82,7 @@ Hepsi `python -m iha <komut>` ile de çalışır:
 | `arayuz` | Komuta-kontrol arayüzü |
 | `izle [--json] [--olaylar 20]` | Küme durumunu terminalde izler |
 | `komut stop` / `komut devam` / `komut devret [--hedef sunucu-1]` | Acil durdurma, devam, manuel failover |
+| `kaos --hedef 127.0.0.1:6379 --dinle 127.0.0.1:6380 [--gecikme-ms 20] [--kopar-olasilik 0.05] [--bolunme 30:5]` | Redis önünde ağ arızası enjekte eden vekil |
 | `kayit disa-aktar ucus.csv` / `kayit oynat ucus.csv [--hiz 5]` | İşlenmiş akışı CSV'ye yaz / kaydı yeniden oynat |
 
 ## Yapılandırma

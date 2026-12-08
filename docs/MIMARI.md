@@ -29,7 +29,9 @@ Bir grup paketin sonuçları, `iha:son_seq` güncellemesi ve `XACK` tek bir `MUL
 - Sunucu `EXEC`'ten önce ölürse hiçbir şey uygulanmaz. Paketler bekleyen listede kalır ve yeni lider onları bir kez işler. Sonuç yazılıp onay verilmemiş bir ara durum oluşamaz, dolayısıyla aynı paket iki kez işlenmez.
 - **Fencing (split-brain koruması):** Donmuş bir eski lider uyandığında kirası çoktan başkasına geçmiş olabilir. Yazmadan önce anahtarın hâlâ kendisinde olduğunu kontrol eder; bu arada anahtar değişirse `EXEC` iptal olur. Reddedilen yazmalar `iha_reddedilen_yazma_toplam` metriğinde görünür.
 
-Kaos testi bunu doğrular: iki İHA'nın paketleri işlenirken aktif sunucu `kill -9` ile öldürülür; her `(iha_id, seq)` çifti tam olarak bir kez işlenmiş olmalıdır.
+- **Üretici tekrarları:** Simülatör bir `XADD`'in yanıtını alamadan bağlantıyı kaybederse paketi yeniden gönderir. Bu durumda Stream'de aynı paketten iki tane olur. Her çalıştırma bir `oturum` kimliği taşır; sunucu işlediği `seq`'leri `iha:islenen:<iha>:<oturum>` kümesinde tutar (son 20.000, 24 saat) ve aynı paketi ikinci kez yazmaz. Bu bir "en son seq" eşiği değil gerçek bir kümedir: failover sonrası geç devralınan eski paketler yanlışlıkla tekrar sayılmaz. (Bu iki hata da kaos testi sayesinde bulundu.)
+
+Kaos testleri bunu doğrular: iki İHA'nın paketleri işlenirken aktif sunucu `kill -9` ile öldürülür; ayrıca tüm bileşenler gecikme ekleyen, bağlantıları koparan ve ağı periyodik olarak bölen `iha kaos` vekili üzerinden çalıştırılır. Her iki durumda da her `(iha_id, seq)` çifti tam olarak bir kez işlenmiş olmalıdır.
 
 ## Birden fazla İHA
 

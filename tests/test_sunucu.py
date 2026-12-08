@@ -222,3 +222,52 @@ def test_coklu_iha_failoverda_durum_korunur(ikili, r, ayarlar):
     assert s2.dedektor.kayip_paket == 0
     assert r.hgetall(cfg.ANAHTAR_SON_SEQ_IHA) == {"IHA-1": "8", "IHA-2": "8"}
     assert kume_durumu(r)["ihalar"] == {"IHA-1": 8, "IHA-2": 8}
+
+
+def test_ureticinin_tekrar_gonderdigi_paket_bir_kez_islenir(ikili, r):
+    s1, s2 = ikili
+    tur(s1, s2)
+    v = {
+        "iha_id": "IHA-1",
+        "oturum": "abc",
+        "ts": 1.0,
+        "seq": 1,
+        "hiz": 200.0,
+        "irtifa": 3000.0,
+        "batarya": 80.0,
+        "x": 39.5,
+        "y": 32.5,
+    }
+    for _ in range(3):  # yanıtı kaybolan XADD'in yeniden denenmesi
+        r.xadd(cfg.STREAM_TELEMETRI, {"veri": json.dumps(v)})
+    r.xadd(cfg.STREAM_TELEMETRI, {"veri": json.dumps({**v, "seq": 2, "ts": 2.0})})
+    tur(s1, s2)
+    assert islenen_seqler(r) == [1, 2]
+    lider = s1 if s1.rol == AKTIF else s2
+    assert lider.atlanan_tekrar == 2
+    assert r.xpending(cfg.STREAM_TELEMETRI, cfg.TUKETICI_GRUBU)["pending"] == 0
+    # Üretici yeniden başladı: yeni oturum, seq yine 1'den
+    r.xadd(cfg.STREAM_TELEMETRI, {"veri": json.dumps({**v, "oturum": "yeni", "ts": 3.0})})
+    tur(s1, s2)
+    assert islenen_seqler(r) == [1, 2, 1]
+
+
+def test_failoverdan_sonra_gec_gelen_eski_paket_tekrar_sanilmaz(ikili, r, ayarlar):
+    """Yeni lider yeni paketleri işledikten sonra devralınan eski paketler de işlenmeli."""
+    s1, s2 = ikili
+    s1.adim()
+    s2.adim()
+    v = {"iha_id": "IHA-1", "oturum": "x", "hiz": 200.0, "irtifa": 3000.0, "batarya": 80.0, "x": 39.5, "y": 32.5}
+    for seq in range(1, 4):
+        r.xadd(cfg.STREAM_TELEMETRI, {"veri": json.dumps({**v, "seq": seq, "ts": float(seq)})})
+    r.xreadgroup(cfg.TUKETICI_GRUBU, "sunucu-1", {cfg.STREAM_TELEMETRI: ">"}, count=3)  # s1 okudu, öldü
+    for seq in range(4, 7):
+        r.xadd(cfg.STREAM_TELEMETRI, {"veri": json.dumps({**v, "seq": seq, "ts": float(seq)})})
+    # s2 önce yeni paketleri işlesin (eski paketlerin boşta kalma süresi henüz dolmadı)
+    s2.ayarlar.failover.sahiplen_min_bosta_ms = 10_000
+    time.sleep(ayarlar.failover.lider_kira_ms / 1000 + 0.1)
+    tur(s2, n=3)
+    assert sorted(islenen_seqler(r)) == [4, 5, 6]
+    s2.ayarlar.failover.sahiplen_min_bosta_ms = 0
+    s2._sahipsizleri_al()
+    assert sorted(islenen_seqler(r)) == [1, 2, 3, 4, 5, 6]

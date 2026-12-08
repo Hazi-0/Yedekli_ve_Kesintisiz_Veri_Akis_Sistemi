@@ -53,6 +53,21 @@ def olay_yayinla(r: Any, tur: str, sunucu: str, mesaj: str, **ek: Any) -> dict[s
     return olay
 
 
+TEKRAR_PENCERESI = 20000  # oturum başına hatırlanan son seq sayısı
+TEKRAR_TTL_S = 24 * 3600
+
+
+def _kimlik(veri: Any) -> tuple[str, int] | None:
+    """Tekrar ayıklama için (anahtar, seq). Oturum bilgisi yoksa None (ayıklanmaz)."""
+    if not isinstance(veri, dict) or not veri.get("oturum"):
+        return None
+    try:
+        seq = int(veri["seq"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return f"{cfg.ONEK_ISLENEN}{tm.iha_kimligi(veri)}:{veri['oturum']}", seq
+
+
 class Sunucu:
     def __init__(
         self,
@@ -79,6 +94,7 @@ class Sunucu:
         self.liderlik_sayisi = 0
         self.sahiplenilen = 0
         self.reddedilen_yazma = 0
+        self.atlanan_tekrar = 0
         self.redis_bagli = False
 
     # --- bağlantı ------------------------------------------------------------
@@ -273,28 +289,112 @@ class Sunucu:
     def _isle(self, mesajlar: list[tuple[str, dict[str, str]]]) -> bool:
         """Bir grup mesajı işler ve sonuçları tek bir atomik işlemle yazar.
 
-        Sonuçların yazılması, ``iha:son_seq`` güncellemesi ve ``XACK`` aynı
-        ``MULTI/EXEC`` içindedir ve ``iha:lider`` anahtarı ``WATCH`` edilir:
+        Sonuçların yazılması, son sıra numaralarının güncellenmesi ve ``XACK``
+        aynı ``MULTI/EXEC`` içindedir; ``iha:lider`` ve ``iha:son_kimlik``
+        anahtarları ``WATCH`` edilir:
 
         * Sunucu EXEC'ten önce ölürse hiçbiri uygulanmaz; paketler bekleyen
-          listede kalır ve yeni lider onları bir kez işler (tam olarak bir kez).
+          listede kalır ve yeni lider onları bir kez işler.
         * Liderlik bu sırada başka sunucuya geçtiyse EXEC iptal olur; eski
           lider hiçbir şey yazamaz (fencing / "split-brain" koruması).
+        * Üretici bir paketi iki kez gönderdiyse (ör. yanıtı kaybolan bir
+          XADD'in yeniden denenmesi), ``(iha_id, oturum, seq)`` üçlüsü
+          ``iha:islenen:<iha>:<oturum>`` kümesinde bulunur ve sonuç ikinci
+          kez yazılmaz. Küme bir "su seviyesi" değil gerçek bir kümedir; bu
+          sayede failover sonrası sırası karışan paketler yanlışlıkla
+          tekrar sanılmaz.
 
         Yazma yapıldıysa True döner.
         """
         assert self.r is not None
-        yazilacak: list[tuple[str, dict[str, Any] | None, str]] = []
-        anomalili = 0
+        cozulmus: list[tuple[str, Any, str | None]] = []
         for mesaj_id, alanlar in mesajlar:
             if not alanlar:  # maxlen ile silinmiş, artık içeriği yok
-                yazilacak.append((mesaj_id, None, ""))
+                cozulmus.append((mesaj_id, None, None))
                 continue
             ham = alanlar.get("veri")
             try:
                 veri: Any = json.loads(ham) if ham is not None else None
             except (json.JSONDecodeError, TypeError):
                 veri = ham
+            cozulmus.append((mesaj_id, veri, ham))
+
+        gruplar: dict[str, list[int]] = {}
+        for _, veri, _ in cozulmus:
+            k = _kimlik(veri)
+            if k:
+                gruplar.setdefault(k[0], []).append(k[1])
+
+        try:
+            with self.r.pipeline() as pipe:
+                pipe.watch(cfg.ANAHTAR_LIDER, *gruplar)
+                if pipe.get(cfg.ANAHTAR_LIDER) != self.id:
+                    pipe.unwatch()
+                    self._dusur("Yazmadan önce liderliğin kaybedildiği görüldü")
+                    self.dedektor.sifirla()
+                    return False
+                islenmis: set[tuple[str, int]] = set()
+                for anahtar, seqler in gruplar.items():
+                    skorlar = pipe.zmscore(anahtar, [str(x) for x in seqler])
+                    islenmis.update((anahtar, sq) for sq, sk in zip(seqler, skorlar, strict=True) if sk is not None)
+                yazilacak, anomalili, tekrar, yeni = self._sonuclari_hazirla(cozulmus, islenmis)
+                pipe.multi()
+                for mesaj_id, cikti, govde in yazilacak:
+                    if cikti is not None:
+                        pipe.xadd(
+                            cfg.STREAM_ISLENMIS,
+                            {"veri": json.dumps(cikti["veri"], ensure_ascii=False), "sonuc": govde},
+                            maxlen=self.ayarlar.failover.stream_maxlen,
+                            approximate=True,
+                        )
+                        pipe.publish(cfg.KANAL_ISLENMIS, govde)
+                        veri = cikti["veri"]
+                        if "seq" in veri:
+                            pipe.set(cfg.ANAHTAR_SON_SEQ, veri["seq"])
+                            pipe.hset(cfg.ANAHTAR_SON_SEQ_IHA, cikti["iha_id"], veri["seq"])
+                    pipe.xack(cfg.STREAM_TELEMETRI, cfg.TUKETICI_GRUBU, mesaj_id)
+                for anahtar, seqler in yeni.items():
+                    pipe.zadd(anahtar, {str(sq): sq for sq in seqler})
+                    pipe.zremrangebyrank(anahtar, 0, -(TEKRAR_PENCERESI + 1))
+                    pipe.expire(anahtar, TEKRAR_TTL_S)
+                pipe.execute()
+        except Exception as e:  # noqa: BLE001
+            if type(e).__name__ != "WatchError":
+                raise
+            self._dusur("Yazma sırasında liderlik başka sunucuya geçti")
+            self.dedektor.sifirla()
+            self.reddedilen_yazma += 1
+            return False
+        self.islenen += sum(1 for _, c, _ in yazilacak if c is not None)
+        self.anomali_sayisi += anomalili
+        if tekrar:
+            self.atlanan_tekrar += tekrar
+            log.info("%d tekrar gönderilmiş paket atlandı.", tekrar)
+        return True
+
+    def _sonuclari_hazirla(
+        self, cozulmus: list[tuple[str, Any, str | None]], islenmis: set[tuple[str, int]]
+    ) -> tuple[list[tuple[str, dict[str, Any] | None, str]], int, int, dict[str, list[int]]]:
+        """Tekrarları ayıklar ve dedektörü çalıştırır.
+
+        ``islenmis`` daha önce işlenmiş ``(anahtar, seq)`` çiftleridir; aynı grup
+        içindeki tekrarlar da yerinde eklenerek ayıklanır.
+        """
+        yazilacak: list[tuple[str, dict[str, Any] | None, str]] = []
+        yeni: dict[str, list[int]] = {}
+        anomalili = tekrar = 0
+        for mesaj_id, veri, ham in cozulmus:
+            if veri is None and ham is None:
+                yazilacak.append((mesaj_id, None, ""))
+                continue
+            k = _kimlik(veri)
+            if k is not None:
+                if k in islenmis:
+                    tekrar += 1
+                    yazilacak.append((mesaj_id, None, ""))
+                    continue
+                islenmis.add(k)
+                yeni.setdefault(k[0], []).append(k[1])
             bulgular = self.dedektor.kontrol(veri)
             anomalili += bool(bulgular)
             cikti = {
@@ -317,41 +417,7 @@ class Sunucu:
                     veri.get("seq") if isinstance(veri, dict) else "?",
                     "; ".join(b.mesaj for b in bulgular),
                 )
-
-        try:
-            with self.r.pipeline() as pipe:
-                pipe.watch(cfg.ANAHTAR_LIDER)
-                if pipe.get(cfg.ANAHTAR_LIDER) != self.id:
-                    pipe.unwatch()
-                    self._dusur("Yazmadan önce liderliğin kaybedildiği görüldü")
-                    self.dedektor.sifirla()
-                    return False
-                pipe.multi()
-                for mesaj_id, cikti, govde in yazilacak:
-                    if cikti is not None:
-                        pipe.xadd(
-                            cfg.STREAM_ISLENMIS,
-                            {"veri": json.dumps(cikti["veri"], ensure_ascii=False), "sonuc": govde},
-                            maxlen=self.ayarlar.failover.stream_maxlen,
-                            approximate=True,
-                        )
-                        pipe.publish(cfg.KANAL_ISLENMIS, govde)
-                        veri = cikti["veri"]
-                        if "seq" in veri:
-                            pipe.set(cfg.ANAHTAR_SON_SEQ, veri["seq"])
-                            pipe.hset(cfg.ANAHTAR_SON_SEQ_IHA, cikti["iha_id"], veri["seq"])
-                    pipe.xack(cfg.STREAM_TELEMETRI, cfg.TUKETICI_GRUBU, mesaj_id)
-                pipe.execute()
-        except Exception as e:  # noqa: BLE001
-            if type(e).__name__ != "WatchError":
-                raise
-            self._dusur("Yazma sırasında liderlik başka sunucuya geçti")
-            self.dedektor.sifirla()
-            self.reddedilen_yazma += 1
-            return False
-        self.islenen += sum(1 for _, c, _ in yazilacak if c is not None)
-        self.anomali_sayisi += anomalili
-        return True
+        return yazilacak, anomalili, tekrar, yeni
 
     def _komutlari_oku(self) -> None:
         if self._komut_ps is None:
@@ -429,6 +495,7 @@ class Sunucu:
             "anomali": self.anomali_sayisi,
             "sahiplenilen": self.sahiplenilen,
             "reddedilen_yazma": self.reddedilen_yazma,
+            "atlanan_tekrar": self.atlanan_tekrar,
             **{f"dedektor_{k}": v for k, v in self.dedektor.istatistik().items()},
         }
 
@@ -450,6 +517,8 @@ class Sunucu:
             f"iha_liderlik_toplam{{{etiket}}} {self.liderlik_sayisi}",
             "# TYPE iha_reddedilen_yazma_toplam counter",
             f"iha_reddedilen_yazma_toplam{{{etiket}}} {self.reddedilen_yazma}",
+            "# TYPE iha_atlanan_tekrar_toplam counter",
+            f"iha_atlanan_tekrar_toplam{{{etiket}}} {self.atlanan_tekrar}",
             "# TYPE iha_izlenen_iha gauge",
             f"iha_izlenen_iha{{{etiket}}} {len(self.dedektor.dedektorler)}",
             "# TYPE iha_sahiplenilen_paket_toplam counter",

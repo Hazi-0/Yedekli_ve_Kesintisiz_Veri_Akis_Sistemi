@@ -32,6 +32,7 @@ from .arayuz_model import (  # noqa: E402
     MOD_YEDEKSIZ,
     ArayuzModeli,
     RedisDinleyici,
+    rota_projeksiyonu,
 )
 from .izleme import CEVRIMDISI  # noqa: E402
 from .kayit import CsvKaydedici  # noqa: E402
@@ -87,6 +88,52 @@ class Grafik(ctk.CTkFrame):
         c.create_text(4, 4, anchor="nw", text=f"{hi:.0f}", fill="#888", font=("TkDefaultFont", 8))
         c.create_text(4, h - 4, anchor="sw", text=f"{lo:.0f}", fill="#888", font=("TkDefaultFont", 8))
         self.etiket.configure(text=f"{self.baslik}: {degerler[-1]:.1f} {self.birim}")
+
+
+class RotaGorunumu(ctk.CTkFrame):
+    """Tüm İHA'ların uçuş rotası; seçili İHA vurgulu, anomaliler kırmızı."""
+
+    RENKLER = ("#4FC3F7", "#81C784", "#FFB74D", "#BA68C8", "#F06292", "#4DB6AC", "#FFD54F", "#90A4AE")
+
+    def __init__(self, parent: Any) -> None:
+        super().__init__(parent, fg_color="transparent")
+        self.canvas = ctk.CTkCanvas(self, bg="#16181c", highlightthickness=0)
+        self.canvas.pack(fill="both", expand=True)
+
+    def ciz(self, rotalar: dict[str, list[tuple[float, float, bool]]], secili: str | None) -> None:
+        c = self.canvas
+        if not c.winfo_ismapped():
+            return
+        c.delete("all")
+        w, h = max(50, c.winfo_width()), max(50, c.winfo_height())
+        if not rotalar:
+            c.create_text(w / 2, h / 2, text="rota verisi bekleniyor", fill="#777")
+            return
+        proj, km_px = rota_projeksiyonu(rotalar, w, h, kenar=24)
+        sira = sorted(proj, key=lambda ad: ad == secili)  # seçili en üste
+        for i, ad in enumerate(sorted(proj)):
+            renk = self.RENKLER[i % len(self.RENKLER)]
+            c.create_text(10, 10 + i * 16, anchor="nw", text=f"● {ad}", fill=renk, font=("TkDefaultFont", 9))
+        for ad in sira:
+            noktalar = proj[ad]
+            renk = self.RENKLER[sorted(proj).index(ad) % len(self.RENKLER)]
+            kalinlik = 3 if ad == secili else 1
+            if len(noktalar) >= 2:
+                duz = [v for x, y, _ in noktalar for v in (x, y)]
+                c.create_line(*duz, fill=renk, width=kalinlik)
+            for x, y, anomali in noktalar:
+                if anomali:
+                    c.create_oval(x - 3, y - 3, x + 3, y + 3, fill="#FF453A", outline="")
+            if noktalar:
+                x, y, _ = noktalar[-1]
+                r = 7 if ad == secili else 5
+                c.create_oval(x - r, y - r, x + r, y + r, outline="white", width=2, fill=renk)
+        if km_px > 0:
+            # 100 piksellik ölçek çubuğu
+            km = km_px * 100
+            c.create_line(w - 120, h - 16, w - 20, h - 16, fill="#ccc", width=2)
+            c.create_text(w - 70, h - 28, text=f"{km:.2f} km", fill="#ccc", font=("TkDefaultFont", 9))
+        c.create_text(w - 14, 14, text="K ↑", fill="#888", font=("TkDefaultFont", 9))
 
 
 class SunucuKarti(ctk.CTkFrame):
@@ -198,13 +245,19 @@ class Uygulama(ctk.CTk):
         self.lbl_kaynak = ctk.CTkLabel(tel, text="İşleyen: -", font=ctk.CTkFont(size=11), text_color="gray65")
         self.lbl_kaynak.pack(pady=(0, 8))
 
+        self.sekmeler = sekmeler = ctk.CTkTabview(orta, height=320)
+        sekmeler.pack(fill="both", expand=True, pady=(8, 0))
+        sekme_grafik = sekmeler.add("Grafikler")
+        sekme_rota = sekmeler.add("Rota")
         self.grafikler = {
-            "hiz": Grafik(orta, "Hız", "#4FC3F7", "km/sa"),
-            "irtifa": Grafik(orta, "İrtifa", "#81C784", "m"),
-            "batarya": Grafik(orta, "Batarya", "#FFB74D", "%"),
+            "hiz": Grafik(sekme_grafik, "Hız", "#4FC3F7", "km/sa"),
+            "irtifa": Grafik(sekme_grafik, "İrtifa", "#81C784", "m"),
+            "batarya": Grafik(sekme_grafik, "Batarya", "#FFB74D", "%"),
         }
         for g in self.grafikler.values():
-            g.pack(fill="both", expand=True, pady=(8, 0))
+            g.pack(fill="both", expand=True, pady=(4, 0))
+        self.rota = RotaGorunumu(sekme_rota)
+        self.rota.pack(fill="both", expand=True)
 
         # Sağ: istatistik + olay günlüğü
         sag = ctk.CTkFrame(govde, fg_color=("gray20", "gray15"), corner_radius=8)
@@ -289,6 +342,7 @@ class Uygulama(ctk.CTk):
 
         for k, g in self.grafikler.items():
             g.ciz(list(m.gecmis[k]))
+        self.rota.ciz({ad: list(d.rota) for ad, d in m.ihalar.items()}, m.secili_iha)
 
         self._kartlari_guncelle()
         self._gunlugu_guncelle()

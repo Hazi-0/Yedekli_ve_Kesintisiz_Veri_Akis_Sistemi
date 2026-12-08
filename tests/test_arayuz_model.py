@@ -116,3 +116,21 @@ def test_coklu_iha_secimi():
     assert len(m.secili.rota) == 3
     m.iha_sec("YOK")
     assert m.secili_iha == "IHA-10"
+
+
+def test_rota_projeksiyonu_olcek_ve_yon():
+    from iha.arayuz_model import rota_projeksiyonu
+
+    rotalar = {
+        "IHA-1": [(39.0, 32.0, False), (39.1, 32.0, False)],  # kuzeye 0.1°
+        "IHA-2": [(39.0, 32.0, False), (39.0, 32.1, True)],  # doğuya 0.1°
+    }
+    proj, km_px = rota_projeksiyonu(rotalar, 400, 400, kenar=0)
+    (x0, y0, _), (x1, y1, _) = proj["IHA-1"]
+    assert y1 < y0 and abs(x1 - x0) < 1e-6  # kuzey yukarı
+    (a0, b0, _), (a1, b1, an) = proj["IHA-2"]
+    assert a1 > a0 and abs(b1 - b0) < 1e-6 and an is True
+    # boylam derecesi enlemde kısalır: doğu adımı kuzey adımından kısa çizilmeli
+    assert (a1 - a0) < (y0 - y1)
+    assert 0 < km_px < 1
+    assert rota_projeksiyonu({}, 100, 100) == ({}, 0.0)

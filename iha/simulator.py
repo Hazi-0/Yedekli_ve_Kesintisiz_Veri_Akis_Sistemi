@@ -20,6 +20,7 @@ import math
 import random
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -73,6 +74,7 @@ def telemetri_uret(
     t: float | None = None,
     iha_id: str = tm.VARSAYILAN_IHA,
     anomali_kaydirma: int = 0,
+    oturum: str = "",
 ) -> dict[str, Any]:
     """Bir adım telemetri üretir; ``anomali_periyodu`` pakette bir anomali enjekte eder."""
     rng = rng or random
@@ -117,7 +119,7 @@ def telemetri_uret(
             st.batarya = max(0.0, st.batarya - rng.uniform(10.0, 35.0))
             anomali_nedeni = "Batarya değeri beklenmedik düşüş"
 
-    return {
+    paket = {
         "iha_id": iha_id,
         "ts": t,
         "seq": seq,
@@ -129,6 +131,9 @@ def telemetri_uret(
         "anomali": anomali,
         "anomali_nedeni": anomali_nedeni,
     }
+    if oturum:
+        paket["oturum"] = oturum
+    return paket
 
 
 class Yayinci:
@@ -170,6 +175,27 @@ class Yayinci:
         pipe.publish(cfg.KANAL_TELEMETRI, govde)
         pipe.execute()
         self.gonderilen += 1
+
+    def bosalt(self, zaman_asimi_s: float = 30.0, bitir: threading.Event | None = None) -> bool:
+        """Tamponda kalan paketleri göndermeyi zaman aşımına kadar dener."""
+        bitis = time.monotonic() + zaman_asimi_s
+        bekle = 0.2
+        while self.tampon and time.monotonic() < bitis:
+            if self._baglan():
+                try:
+                    while self.tampon:
+                        self._yaz(self.tampon[0])
+                        self.tampon.popleft()
+                    break
+                except Exception as e:  # noqa: BLE001
+                    log.debug("Boşaltma denemesi başarısız: %s", e)
+                    self.r = None
+            time.sleep(bekle)
+            bekle = min(2.0, bekle * 2)
+        if self.tampon:
+            log.error("%d paket gönderilemeden kaldı.", len(self.tampon))
+            return False
+        return True
 
     def gonder(self, paket: dict[str, Any]) -> bool:
         """Paketi (ve varsa tampondakileri) gönderir. Gönderilemediyse False."""
@@ -259,6 +285,9 @@ def calistir(
 
     yayinci = Yayinci(ayarlar)
     filo = filo_olustur(iha_sayisi, rng)
+    # Her çalıştırma ayrı bir oturumdur: sunucu tekrar gönderilen paketleri
+    # (iha_id, oturum, seq) üçlüsüyle ayıklar, yeniden başlatmayı ise tanır.
+    oturum = uuid.uuid4().hex[:12]
     dt = ayarlar.publish_periyodu_s
     log.info(
         "Simülatör başladı: %d İHA, stream=%s kanal=%s periyot=%.2fs",
@@ -287,6 +316,7 @@ def calistir(
                 ayarlar.anomali_periyodu,
                 iha_id=ucak.iha_id,
                 anomali_kaydirma=ucak.kaydirma,
+                oturum=oturum,
             )
             ok = yayinci.gonder(paket)
             flag = f" [ANOMALİ: {paket['anomali_nedeni']}]" if paket["anomali"] else ""
@@ -305,6 +335,9 @@ def calistir(
             break
         sonraki += dt
         bitir.wait(max(0.0, sonraki - time.monotonic()))
+    if yayinci.tampon:
+        log.info("Çıkmadan önce tampondaki %d paket gönderiliyor...", len(yayinci.tampon))
+        yayinci.bosalt()
     bitir.set()
     return yayinci
 
