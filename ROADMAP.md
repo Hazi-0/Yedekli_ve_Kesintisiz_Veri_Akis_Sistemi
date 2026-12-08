@@ -36,8 +36,9 @@
 
 - [x] Redis ACL: rol başına en az yetkili kullanıcılar, `default` kapalı
 - [x] TLS ve karşılıklı sertifika doğrulama, sertifika üretici
+- [x] Web arayüzünde harita altlığı (gömülü Leaflet + OSM, çevrimdışı çizime geri dönüş)
 
 ## Sıradakiler
 
 - [ ] Çok sayıda İHA'da yatay ölçekleme: İHA'ları sunucular arasında bölümleme
-- [ ] Rota görünümüne gerçek harita altlığı (tkintermapview)
+- [ ] Masaüstü arayüzde harita altlığı: `tkintermapview` denendi, karo yükleyici iş parçacıkları customtkinter ile birlikte çökmeye (segfault) yol açtığı için eklenmedi; harita web arayüzünde

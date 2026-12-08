@@ -93,3 +93,17 @@ def test_sse_akisi(web, r):
     turler = {t for t, _ in olaylar}
     assert "islenmis" in turler and "baglanti" in turler
     assert any(v.get("veri", {}).get("iha_id") == "IHA-7" for t, v in olaylar if t == "islenmis")
+
+
+def test_gomulu_leaflet_ve_harita_ayari(web, monkeypatch):
+    url, _ = web()
+    js = urllib.request.urlopen(url + "/vendor/leaflet/leaflet.js", timeout=3)
+    assert js.headers["Content-Type"].startswith("text/javascript") and b"Leaflet" in js.read()[:400]
+    for kotu in ("/vendor/../web.py", "/vendor/leaflet/LICENSE", "/vendor/%2e%2e/web.py"):
+        with pytest.raises(urllib.error.HTTPError):
+            urllib.request.urlopen(url + kotu, timeout=3)
+    d = json.loads(urllib.request.urlopen(url + "/api/durum", timeout=3).read())
+    assert d["harita"]["katman"].startswith("https://")
+    monkeypatch.setenv("IHA_HARITA_KATMANI", "kapali")
+    d = json.loads(urllib.request.urlopen(url + "/api/durum", timeout=3).read())
+    assert d["harita"]["katman"] == ""

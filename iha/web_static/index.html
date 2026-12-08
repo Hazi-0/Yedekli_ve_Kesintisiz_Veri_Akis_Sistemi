@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>İHA Yedekli Veri Akışı — Web</title>
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<script src="vendor/leaflet/leaflet.js"></script>
 <style>
   :root { --bg:#141619; --panel:#1d2025; --panel2:#24282e; --text:#e6e6e6; --muted:#9aa0a6;
           --yesil:#1e8e3e; --mavi:#1a73e8; --gri:#5f6368; --turuncu:#e37400; --kirmizi:#c5221f; --sari:#f9ab00; }
@@ -25,7 +27,11 @@
   #uyari { min-height:22px; font-weight:600; margin-bottom:6px; }
   .bar { height:8px; background:#30343a; border-radius:4px; overflow:hidden; margin:8px 0; } .bar > div { height:100%; background:var(--mavi); width:0; }
   canvas { width:100%; height:90px; display:block; background:#16181c; border-radius:6px; }
-  #rota { height:300px; }
+  #rota, #harita { height:320px; border-radius:6px; }
+  #harita { display:none; background:#16181c; }
+  .rota-bas { display:flex; align-items:center; gap:8px; } .rota-bas h3 { flex:1; }
+  .rota-bas button.secili { background:var(--mavi); }
+  .leaflet-container { font:12px system-ui,sans-serif; }
   .grafik h3 { font-size:13px; margin:10px 0 4px; color:var(--muted); font-weight:600; }
   #gunluk { height:420px; overflow:auto; font-family:ui-monospace,Consolas,monospace; font-size:12px; background:#16181c; border-radius:6px; padding:8px; }
   #gunluk div { margin-bottom:3px; }
@@ -60,7 +66,15 @@
     <div class="grafik"><h3 id="g-hiz-b">Hız</h3><canvas id="g-hiz"></canvas></div>
     <div class="grafik"><h3 id="g-irtifa-b">İrtifa</h3><canvas id="g-irtifa"></canvas></div>
     <div class="grafik"><h3 id="g-batarya-b">Batarya</h3><canvas id="g-batarya"></canvas></div>
-    <div class="grafik"><h3>Rota (kuzey yukarı)</h3><canvas id="rota"></canvas></div>
+    <div class="grafik">
+      <div class="rota-bas"><h3>Rota</h3>
+        <button id="btnHarita" title="Harita altlığı (internet gerekir)">Harita</button>
+        <button id="btnCizim" class="secili" title="Çevrimdışı çizim">Çizim</button>
+        <button id="btnOrtala" title="Seçili İHA'ya odaklan">Ortala</button>
+      </div>
+      <div id="harita"></div>
+      <canvas id="rota"></canvas>
+    </div>
   </section>
   <section class="panel">
     <div id="istat" class="istat"></div>
@@ -201,6 +215,68 @@ function rota() {
   x.fillStyle = "#ccc"; x.fillText(`${km.toFixed(2)} km`, w - 95, h - 20);
 }
 
+// --- Harita altlığı (Leaflet). Yüklenemezse veya kapalıysa çizim kullanılır. ---
+const harita = { ayar: null, L: null, katmanlar: {}, ilkOdak: false, son: 0, mod: "cizim" };
+
+function haritaModu(mod) {
+  if (mod === "harita" && !harita.L) mod = "cizim";
+  harita.mod = mod;
+  $("harita").style.display = mod === "harita" ? "block" : "none";
+  $("rota").style.display = mod === "harita" ? "none" : "block";
+  $("btnHarita").classList.toggle("secili", mod === "harita");
+  $("btnCizim").classList.toggle("secili", mod !== "harita");
+  if (mod === "harita") { harita.L.invalidateSize(); haritaGuncelle(true); }
+}
+
+function haritaKur(ayar) {
+  harita.ayar = ayar;
+  if (!window.L || !ayar || !ayar.katman) {
+    $("btnHarita").disabled = true;
+    $("btnHarita").title = window.L ? "Harita altlığı kapalı (IHA_HARITA_KATMANI)" : "Leaflet yüklenemedi";
+    return;
+  }
+  harita.L = L.map("harita", { zoomControl: true, attributionControl: true }).setView([39.5, 32.5], 8);
+  L.tileLayer(ayar.katman, { maxZoom: 18, attribution: ayar.atif }).addTo(harita.L);
+  haritaModu("harita");
+}
+
+function haritaGuncelle(zorla) {
+  if (!harita.L || harita.mod !== "harita") return;
+  if (!zorla && Date.now() - harita.son < 1000) return;
+  harita.son = Date.now();
+  const ihalar = Object.keys(durum.ihalar).sort(dogalSira);
+  ihalar.forEach((id, i) => {
+    const r = durum.ihalar[id].rota; if (!r.length) return;
+    const renk = RENKLER[i % RENKLER.length], secili = id === durum.secili;
+    let k = harita.katmanlar[id];
+    if (!k) {
+      k = harita.katmanlar[id] = {
+        cizgi: L.polyline([], { color: renk }).addTo(harita.L),
+        konum: L.circleMarker([0, 0], { radius: 6, color: "#fff", weight: 2, fillColor: renk, fillOpacity: 1 }).addTo(harita.L),
+        anomaliler: L.layerGroup().addTo(harita.L),
+      };
+      k.konum.bindTooltip(id);
+    }
+    k.cizgi.setLatLngs(r.map((n) => [n[0], n[1]]));
+    k.cizgi.setStyle({ weight: secili ? 4 : 2, opacity: secili ? 1 : 0.6 });
+    const son = r[r.length - 1]; k.konum.setLatLng([son[0], son[1]]); k.konum.setRadius(secili ? 8 : 5);
+    k.anomaliler.clearLayers();
+    r.filter((n) => n[2]).slice(-100).forEach((n) =>
+      L.circleMarker([n[0], n[1]], { radius: 4, stroke: false, fillColor: "#ff453a", fillOpacity: 0.9 }).addTo(k.anomaliler));
+  });
+  if (!harita.ilkOdak && durum.secili && durum.ihalar[durum.secili]?.rota.length) { haritaOrtala(); harita.ilkOdak = true; }
+}
+
+function haritaOrtala() {
+  const d = durum.ihalar[durum.secili];
+  if (!harita.L || !d || !d.rota.length) return;
+  const son = d.rota[d.rota.length - 1];
+  harita.L.setView([son[0], son[1]], Math.max(harita.L.getZoom(), 11));
+}
+$("btnHarita").onclick = () => haritaModu("harita");
+$("btnCizim").onclick = () => haritaModu("cizim");
+$("btnOrtala").onclick = () => { if (harita.mod === "harita") haritaOrtala(); };
+
 function ciz() {
   const m = mod(), r = $("mod"); r.textContent = m; r.style.background = RENK_MOD[m] || "var(--gri)";
   $("lider").textContent = "Lider: " + (durum.kume.lider || "YOK");
@@ -215,7 +291,8 @@ function ciz() {
     grafik("g-batarya", d.gecmis.batarya, "#ffb74d", "Batarya", "%");
   }
   if (durum.uyariBitis < Date.now()) $("uyari").textContent = "";
-  rota(); kartlar();
+  if (harita.mod === "harita") haritaGuncelle(false); else rota();
+  kartlar();
   const k = durum.kume;
   $("istat").innerText = `İzlenen İHA: ${Object.keys(durum.ihalar).length}\nAlınan paket: ${durum.paket}\n` +
     `Anomalili: ${durum.anomali} (kritik ${durum.kritik})\nOnay bekleyen: ${k.bekleyen ?? 0}   Okunmamış: ${k.okunmamis ?? "-"}`;
@@ -247,6 +324,7 @@ $("devam").onclick = () => komut("devam");
 $("devret").onclick = () => komut("devret");
 
 baglan();
+fetch("api/durum").then((y) => y.json()).then((d) => haritaKur(d.harita)).catch(() => haritaKur(null));
 setInterval(ciz, 250);
 </script>
 </body>

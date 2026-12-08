@@ -18,7 +18,7 @@ iha = "iha.__main__:main"
 packages = ["iha"]
 
 [tool.setuptools.package-data]
-iha = ["web_static/*.html"]
+iha = ["web_static/*.html", "web_static/vendor/leaflet/*"]
 
 [tool.ruff]
 line-length = 120
