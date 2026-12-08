@@ -7,6 +7,7 @@ import csv
 import json
 import logging
 import time
+import uuid
 from pathlib import Path
 from typing import IO, Any
 
@@ -18,6 +19,7 @@ from .redis_baglanti import redis_baglan_bekle
 log = logging.getLogger("iha.kayit")
 
 ALANLAR = [
+    "iha_id",
     "ts",
     "seq",
     "hiz",
@@ -89,6 +91,7 @@ def tekrar_oynat(r: Any, yol: str | Path, hiz_carpani: float = 1.0, simdiki_zama
         satirlar = list(csv.DictReader(f))
     n = 0
     onceki_ts: float | None = None
+    oturum = "oynat-" + uuid.uuid4().hex[:8]
     for s in satirlar:
         try:
             paket = tm.dogrula(
@@ -96,6 +99,8 @@ def tekrar_oynat(r: Any, yol: str | Path, hiz_carpani: float = 1.0, simdiki_zama
                     **{k: s[k] for k in tm.ZORUNLU_ALANLAR},
                     "anomali": s.get("anomali") in ("True", "true", "1"),
                     "anomali_nedeni": s.get("anomali_nedeni", ""),
+                    "iha_id": s.get("iha_id") or tm.VARSAYILAN_IHA,
+                    "oturum": oturum,
                 }
             )
         except (tm.TelemetriHatasi, KeyError) as e:

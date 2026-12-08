@@ -63,3 +63,18 @@ def test_calistir_adet_kadar_paket_uretir(ayarlar, fabrika, r, monkeypatch):
     y = calistir(ayarlar, adet=20, seed=3, bitir=threading.Event())
     assert y.gonderilen == 20
     assert r.xlen(cfg.STREAM_TELEMETRI) == 20
+
+
+def test_coklu_iha_simulasyonu(ayarlar, fabrika, r, monkeypatch):
+    import iha.redis_baglanti as rb
+    import iha.simulator as sim
+
+    monkeypatch.setattr(sim, "Yayinci", lambda a: Yayinci(a, redis_fabrika=fabrika))
+    orijinal = rb.redis_baglan_bekle
+    monkeypatch.setattr(sim, "redis_baglan_bekle", lambda a, durdur=None: orijinal(a, durdur, fabrika))
+    ayarlar.publish_periyodu_s = 0.01
+    calistir(ayarlar, adet=10, seed=3, bitir=threading.Event(), iha_sayisi=3)
+    paketler = [json.loads(v["veri"]) for _, v in r.xrange(cfg.STREAM_TELEMETRI)]
+    assert len(paketler) == 30
+    for iha in ("IHA-1", "IHA-2", "IHA-3"):
+        assert [p["seq"] for p in paketler if p["iha_id"] == iha] == list(range(1, 11))

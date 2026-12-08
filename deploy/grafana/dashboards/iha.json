@@ -1,0 +1,374 @@
+{
+  "uid": "iha-yedekli",
+  "title": "İHA Yedekli Veri Akışı",
+  "tags": [
+    "iha"
+  ],
+  "timezone": "browser",
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "schemaVersion": 39,
+  "version": 1,
+  "panels": [
+    {
+      "id": 1,
+      "title": "Aktif sunucu",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "iha-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "iha_aktif == 1",
+          "legendFormat": "{{sunucu}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "textMode": "name",
+        "colorMode": "background",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
+    },
+    {
+      "id": 2,
+      "title": "Çevrimiçi sunucu",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "iha-prometheus"
+      },
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "count(up{job=\"iha-sunucular\"} == 1)",
+          "legendFormat": "çevrimiçi"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "green",
+                "value": 2
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "background",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
+    },
+    {
+      "id": 3,
+      "title": "İzlenen İHA",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "iha-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "max(iha_izlenen_iha)",
+          "legendFormat": "İHA"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
+    },
+    {
+      "id": 4,
+      "title": "Liderlik değişimi (1 saat)",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "iha-prometheus"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "round(sum(increase(iha_liderlik_toplam[1h])))",
+          "legendFormat": "değişim"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
+    },
+    {
+      "id": 5,
+      "title": "İşlenen paket / sn",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "iha-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "sum by (sunucu) (rate(iha_islenen_paket_toplam[1m]))",
+          "legendFormat": "{{sunucu}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "pps"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 6,
+      "title": "Anomali / sn",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "iha-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 5,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "sum(rate(iha_anomali_toplam[1m]))",
+          "legendFormat": "anomali"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 7,
+      "title": "Kayıp paket",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "iha-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "sum(increase(iha_kayip_paket_toplam[1m]))",
+          "legendFormat": "kayıp / dk"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 8,
+      "title": "Atlanan tekrar paket",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "iha-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 13,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "sum(increase(iha_atlanan_tekrar_toplam[1m]))",
+          "legendFormat": "tekrar / dk"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 9,
+      "title": "Reddedilen yazma (fencing)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "iha-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 13,
+        "w": 8,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "sum(increase(iha_reddedilen_yazma_toplam[5m]))",
+          "legendFormat": "reddedilen / 5 dk"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 10,
+      "title": "Redis bağlantısı",
+      "type": "state-timeline",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "iha-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 24,
+        "h": 5
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "iha_redis_bagli",
+          "legendFormat": "{{sunucu}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {}
+    }
+  ]
+}

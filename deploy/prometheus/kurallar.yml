@@ -1,0 +1,31 @@
+groups:
+  - name: iha
+    rules:
+      - alert: LiderYok
+        expr: sum(iha_aktif) == 0
+        for: 10s
+        labels: {seviye: kritik}
+        annotations:
+          ozet: "Hiçbir sunucu AKTİF değil; telemetri işlenmiyor."
+      - alert: BirdenFazlaLider
+        expr: sum(iha_aktif) > 1
+        for: 10s
+        labels: {seviye: kritik}
+        annotations:
+          ozet: "Aynı anda birden fazla sunucu kendini AKTİF sanıyor."
+      - alert: YedekYok
+        expr: count(up{job="iha-sunucular"} == 1) < 2
+        for: 30s
+        labels: {seviye: uyari}
+        annotations:
+          ozet: "Yedek sunucu çevrimdışı; sistem tek hata noktasıyla çalışıyor."
+      - alert: PaketKaybi
+        expr: increase(iha_kayip_paket_toplam[1m]) > 0
+        labels: {seviye: uyari}
+        annotations:
+          ozet: "Son bir dakikada kayıp telemetri paketi tespit edildi."
+      - alert: SikFailover
+        expr: sum(increase(iha_liderlik_toplam[10m])) > 3
+        labels: {seviye: uyari}
+        annotations:
+          ozet: "10 dakikada 3'ten fazla liderlik değişimi; ağ veya sunucu kararsız olabilir."

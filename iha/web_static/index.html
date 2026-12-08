@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>İHA Yedekli Veri Akışı — Web</title>
+<style>
+  :root { --bg:#141619; --panel:#1d2025; --panel2:#24282e; --text:#e6e6e6; --muted:#9aa0a6;
+          --yesil:#1e8e3e; --mavi:#1a73e8; --gri:#5f6368; --turuncu:#e37400; --kirmizi:#c5221f; --sari:#f9ab00; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid #2a2e35; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; flex:1; min-width:220px; }
+  .rozet { padding:4px 12px; border-radius:6px; font-weight:600; font-size:13px; background:var(--gri); }
+  select, button { background:var(--panel2); color:var(--text); border:1px solid #3a3f47; border-radius:6px; padding:6px 10px; font-size:13px; }
+  button { cursor:pointer; } button:hover { filter:brightness(1.15); }
+  main { display:grid; grid-template-columns:220px 1fr 320px; gap:12px; padding:12px 16px; }
+  @media (max-width:1000px) { main { grid-template-columns:1fr; } }
+  .panel { background:var(--panel); border-radius:10px; padding:12px; }
+  .kart { background:var(--panel2); border-radius:8px; padding:10px; margin-bottom:8px; }
+  .kart .ad { font-weight:700; } .kart .rol { display:inline-block; margin:6px 0; padding:2px 10px; border-radius:6px; font-size:12px; font-weight:700; }
+  .kart .detay { color:var(--muted); font-size:12px; line-height:1.5; }
+  .degerler { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  .deger small { color:var(--muted); display:block; font-size:12px; } .deger b { font-size:22px; }
+  #uyari { min-height:22px; font-weight:600; margin-bottom:6px; }
+  .bar { height:8px; background:#30343a; border-radius:4px; overflow:hidden; margin:8px 0; } .bar > div { height:100%; background:var(--mavi); width:0; }
+  canvas { width:100%; height:90px; display:block; background:#16181c; border-radius:6px; }
+  #rota { height:300px; }
+  .grafik h3 { font-size:13px; margin:10px 0 4px; color:var(--muted); font-weight:600; }
+  #gunluk { height:420px; overflow:auto; font-family:ui-monospace,Consolas,monospace; font-size:12px; background:#16181c; border-radius:6px; padding:8px; }
+  #gunluk div { margin-bottom:3px; }
+  .istat { font-size:13px; line-height:1.7; color:var(--muted); } .istat b { color:var(--text); }
+  .butonlar { display:flex; gap:8px; padding:0 16px 16px; flex-wrap:wrap; }
+  #stop { background:#8b0000; border-color:#a52a2a; font-weight:700; flex:1; min-width:220px; padding:12px; }
+  #devam { background:var(--yesil); }
+  #bilgi { color:var(--muted); font-size:12px; padding:0 16px 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Yedekli Kesintisiz Veri Akışı</h1>
+  <label>İHA: <select id="ihaSec"><option>bekleniyor</option></select></label>
+  <span id="lider">Lider: -</span>
+  <span id="mod" class="rozet">...</span>
+</header>
+<main>
+  <section class="panel"><h3 style="margin-top:0">Sunucular</h3><div id="kartlar"></div></section>
+  <section class="panel">
+    <div id="uyari"></div>
+    <div class="degerler">
+      <div class="deger"><small>Hız (km/sa)</small><b id="d-hiz">--</b></div>
+      <div class="deger"><small>İrtifa (m)</small><b id="d-irtifa">--</b></div>
+      <div class="deger"><small>Batarya (%)</small><b id="d-batarya">--</b></div>
+      <div class="deger"><small>Enlem</small><b id="d-x">--</b></div>
+      <div class="deger"><small>Boylam</small><b id="d-y">--</b></div>
+      <div class="deger"><small>Paket no</small><b id="d-seq">--</b></div>
+    </div>
+    <div class="bar"><div id="batBar"></div></div>
+    <div id="kaynak" class="istat"></div>
+    <div class="grafik"><h3 id="g-hiz-b">Hız</h3><canvas id="g-hiz"></canvas></div>
+    <div class="grafik"><h3 id="g-irtifa-b">İrtifa</h3><canvas id="g-irtifa"></canvas></div>
+    <div class="grafik"><h3 id="g-batarya-b">Batarya</h3><canvas id="g-batarya"></canvas></div>
+    <div class="grafik"><h3>Rota (kuzey yukarı)</h3><canvas id="rota"></canvas></div>
+  </section>
+  <section class="panel">
+    <div id="istat" class="istat"></div>
+    <h3>Olay günlüğü</h3>
+    <div id="gunluk"></div>
+  </section>
+</main>
+<div id="bilgi"></div>
+<div class="butonlar">
+  <button id="devret">⇄ Failover tatbikatı</button>
+  <button id="devam">▶ DEVAM</button>
+  <button id="stop">ACİL DURUM — SİSTEMİ DURDUR</button>
+</div>
+<script>
+"use strict";
+const GECMIS = 180, ROTA = 900, DEGRADE_S = 3;
+const RENK_ROL = { AKTIF: "var(--yesil)", YEDEK: "var(--mavi)", CEVRIMDISI: "var(--gri)" };
+const RENK_MOD = { "NORMAL": "var(--yesil)", "YEDEKSİZ": "var(--turuncu)", "DEGRADE": "var(--kirmizi)",
+                   "DURDURULDU": "#8b0000", "BAĞLANTI YOK": "var(--gri)" };
+const RENK_OLAY = { FAILOVER: "#ff9f0a", DEVRALMA: "#ff9f0a", STOP: "#ff453a", YEDEK: "#64b5f6", LIDER: "#34c759" };
+const RENKLER = ["#4fc3f7", "#81c784", "#ffb74d", "#ba68c8", "#f06292", "#4db6ac", "#ffd54f", "#90a4ae"];
+
+const durum = { ihalar: {}, secili: null, kume: {}, bagli: false, sonIslenmis: 0, paket: 0, anomali: 0, kritik: 0, uyariBitis: 0 };
+const $ = (id) => document.getElementById(id);
+
+function ihaDurumu(id) {
+  if (!durum.ihalar[id]) {
+    durum.ihalar[id] = { veri: {}, bulgular: [], seviye: "NORMAL", sunucu: "", gecmis: { hiz: [], irtifa: [], batarya: [] }, rota: [] };
+    ihaListesiniGuncelle();
+  }
+  return durum.ihalar[id];
+}
+
+function dogalSira(a, b) {
+  const [pa, na] = [a.replace(/\d+$/, ""), parseInt(a.match(/\d+$/)?.[0] ?? "0")];
+  const [pb, nb] = [b.replace(/\d+$/, ""), parseInt(b.match(/\d+$/)?.[0] ?? "0")];
+  return pa === pb ? na - nb : pa.localeCompare(pb);
+}
+
+function ihaListesiniGuncelle() {
+  const sec = $("ihaSec"), ihalar = Object.keys(durum.ihalar).sort(dogalSira);
+  sec.replaceChildren(...ihalar.map((id) => { const o = document.createElement("option"); o.value = o.textContent = id; return o; }));
+  if (!durum.secili) durum.secili = ihalar[0];
+  sec.value = durum.secili;
+}
+$("ihaSec").addEventListener("change", (e) => { durum.secili = e.target.value; $("uyari").textContent = ""; ciz(); });
+
+function islenmis(s) {
+  const v = s.veri || {}, id = s.iha_id || v.iha_id || "IHA-1", d = ihaDurumu(id);
+  d.veri = v; d.bulgular = s.bulgular || []; d.seviye = s.seviye || "NORMAL"; d.sunucu = s.sunucu || "";
+  durum.sonIslenmis = Date.now() / 1000; durum.paket++;
+  if (d.bulgular.length) durum.anomali++;
+  if (d.seviye === "KRITIK") durum.kritik++;
+  for (const k of ["hiz", "irtifa", "batarya"]) if (typeof v[k] === "number") { d.gecmis[k].push(v[k]); if (d.gecmis[k].length > GECMIS) d.gecmis[k].shift(); }
+  if (typeof v.x === "number") { d.rota.push([v.x, v.y, d.bulgular.length > 0]); if (d.rota.length > ROTA) d.rota.shift(); }
+  if (id === durum.secili && d.bulgular.length) {
+    const u = $("uyari");
+    u.textContent = "UYARI: " + d.bulgular.slice(0, 3).map((b) => b.mesaj).join(" • ");
+    u.style.color = d.seviye === "KRITIK" ? "#ff453a" : "#ffb020";
+    durum.uyariBitis = Date.now() + 8000;
+  }
+}
+
+function olay(o) {
+  const g = $("gunluk"), satir = document.createElement("div");
+  const z = new Date((o.zaman || Date.now() / 1000) * 1000).toLocaleTimeString("tr-TR");
+  satir.textContent = `${z} ${o.mesaj || o.tur || ""}`;
+  satir.style.color = RENK_OLAY[o.tur] || "var(--text)";
+  g.appendChild(satir);
+  while (g.children.length > 300) g.firstChild.remove();
+  g.scrollTop = g.scrollHeight;
+}
+
+function mod() {
+  if (!durum.bagli) return "BAĞLANTI YOK";
+  const k = durum.kume;
+  if (k.sistem === "DURDURULDU") return "DURDURULDU";
+  const cevrimici = (k.sunucular || []).filter((s) => s.cevrimici);
+  if (!k.lider || !cevrimici.length) return "DEGRADE";
+  if (Date.now() / 1000 - durum.sonIslenmis > DEGRADE_S) return "DEGRADE";
+  return cevrimici.length < 2 ? "YEDEKSİZ" : "NORMAL";
+}
+
+function kartlar() {
+  const k = durum.kume, kap = $("kartlar");
+  kap.replaceChildren(...(k.sunucular || []).map((s) => {
+    const kart = document.createElement("div"); kart.className = "kart";
+    const ad = document.createElement("div"); ad.className = "ad"; ad.textContent = s.id.toUpperCase();
+    const rol = document.createElement("div"); rol.className = "rol";
+    rol.textContent = ({ AKTIF: "AKTİF", YEDEK: "YEDEK", CEVRIMDISI: "ÇEVRİMDIŞI" }[s.rol] || s.rol) + (k.lider === s.id ? " ★" : "");
+    rol.style.background = RENK_ROL[s.rol] || "var(--gri)";
+    const detay = document.createElement("div"); detay.className = "detay";
+    detay.innerText = s.cevrimici ? `İşlenen: ${s.islenen}\nAnomali: ${s.anomali}\nKayıp: ${s.kayip}\nHeartbeat: ${s.gecikme_s.toFixed(1)} s önce` : "Heartbeat yok";
+    kart.append(ad, rol, document.createElement("br"), detay);
+    return kart;
+  }));
+}
+
+function tuval(c) {
+  const oran = window.devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== w * oran) { c.width = w * oran; c.height = h * oran; }
+  const x = c.getContext("2d"); x.setTransform(oran, 0, 0, oran, 0, 0); x.clearRect(0, 0, w, h);
+  return [x, w, h];
+}
+
+function grafik(id, degerler, renk, baslik, birim) {
+  const [x, w, h] = tuval($(id));
+  if (degerler.length < 2) { x.fillStyle = "#777"; x.fillText("veri bekleniyor", w / 2 - 40, h / 2); return; }
+  let lo = Math.min(...degerler), hi = Math.max(...degerler); if (hi - lo < 1e-9) { hi += 1; lo -= 1; }
+  x.strokeStyle = renk; x.lineWidth = 2; x.beginPath();
+  degerler.forEach((v, i) => { const px = 6 + (w - 12) * i / (degerler.length - 1), py = h - 6 - (h - 12) * (v - lo) / (hi - lo); i ? x.lineTo(px, py) : x.moveTo(px, py); });
+  x.stroke(); x.fillStyle = "#888"; x.font = "10px sans-serif"; x.fillText(hi.toFixed(0), 4, 12); x.fillText(lo.toFixed(0), 4, h - 4);
+  $(id + "-b").textContent = `${baslik}: ${degerler[degerler.length - 1].toFixed(1)} ${birim}`;
+}
+
+function rota() {
+  const [x, w, h] = tuval($("rota")), ihalar = Object.keys(durum.ihalar).sort(dogalSira);
+  const noktalar = ihalar.flatMap((id) => durum.ihalar[id].rota);
+  if (!noktalar.length) { x.fillStyle = "#777"; x.fillText("rota verisi bekleniyor", w / 2 - 50, h / 2); return; }
+  const en = noktalar.map((p) => p[0]), boy = noktalar.map((p) => p[1]);
+  const [enMin, enMax, boyMin, boyMax] = [Math.min(...en), Math.max(...en), Math.min(...boy), Math.max(...boy)];
+  const kx = Math.cos(((enMin + enMax) / 2) * Math.PI / 180), k = 24;
+  const enA = Math.max(1e-6, enMax - enMin), boyA = Math.max(1e-6, (boyMax - boyMin) * kx);
+  const olcek = Math.min((w - 2 * k) / boyA, (h - 2 * k) / enA);
+  const ox = k + ((w - 2 * k) - boyA * olcek) / 2, oy = k + ((h - 2 * k) - enA * olcek) / 2;
+  const p = ([a, b]) => [ox + (b - boyMin) * kx * olcek, oy + (enMax - a) * olcek];
+  const sira = [...ihalar].sort((a, b) => (a === durum.secili) - (b === durum.secili));
+  for (const id of sira) {
+    const r = durum.ihalar[id].rota, renk = RENKLER[ihalar.indexOf(id) % RENKLER.length];
+    x.strokeStyle = renk; x.lineWidth = id === durum.secili ? 3 : 1; x.beginPath();
+    r.forEach((n, i) => { const [px, py] = p(n); i ? x.lineTo(px, py) : x.moveTo(px, py); }); x.stroke();
+    x.fillStyle = "#ff453a"; for (const n of r) if (n[2]) { const [px, py] = p(n); x.beginPath(); x.arc(px, py, 3, 0, 7); x.fill(); }
+    const [px, py] = p(r[r.length - 1]); x.fillStyle = renk; x.strokeStyle = "#fff"; x.lineWidth = 2;
+    x.beginPath(); x.arc(px, py, id === durum.secili ? 7 : 5, 0, 7); x.fill(); x.stroke();
+  }
+  ihalar.forEach((id, i) => { x.fillStyle = RENKLER[i % RENKLER.length]; x.font = "11px sans-serif"; x.fillText("● " + id, 8, 14 + i * 15); });
+  const km = 111 / olcek * 100; x.strokeStyle = "#ccc"; x.lineWidth = 2; x.beginPath(); x.moveTo(w - 120, h - 14); x.lineTo(w - 20, h - 14); x.stroke();
+  x.fillStyle = "#ccc"; x.fillText(`${km.toFixed(2)} km`, w - 95, h - 20);
+}
+
+function ciz() {
+  const m = mod(), r = $("mod"); r.textContent = m; r.style.background = RENK_MOD[m] || "var(--gri)";
+  $("lider").textContent = "Lider: " + (durum.kume.lider || "YOK");
+  const d = durum.ihalar[durum.secili];
+  if (d) {
+    for (const k of ["hiz", "irtifa", "batarya", "seq"]) if (k in d.veri) $("d-" + k).textContent = d.veri[k];
+    for (const k of ["x", "y"]) if (k in d.veri) $("d-" + k).textContent = Number(d.veri[k]).toFixed(5);
+    $("batBar").style.width = Math.max(0, Math.min(100, d.veri.batarya || 0)) + "%";
+    $("kaynak").textContent = `İşleyen: ${d.sunucu || "-"}`;
+    grafik("g-hiz", d.gecmis.hiz, "#4fc3f7", "Hız", "km/sa");
+    grafik("g-irtifa", d.gecmis.irtifa, "#81c784", "İrtifa", "m");
+    grafik("g-batarya", d.gecmis.batarya, "#ffb74d", "Batarya", "%");
+  }
+  if (durum.uyariBitis < Date.now()) $("uyari").textContent = "";
+  rota(); kartlar();
+  const k = durum.kume;
+  $("istat").innerText = `İzlenen İHA: ${Object.keys(durum.ihalar).length}\nAlınan paket: ${durum.paket}\n` +
+    `Anomalili: ${durum.anomali} (kritik ${durum.kritik})\nOnay bekleyen: ${k.bekleyen ?? 0}   Okunmamış: ${k.okunmamis ?? "-"}`;
+}
+
+function baglan() {
+  const es = new EventSource("akis");
+  es.addEventListener("islenmis", (e) => islenmis(JSON.parse(e.data)));
+  es.addEventListener("olay", (e) => olay(JSON.parse(e.data)));
+  es.addEventListener("kume", (e) => { durum.kume = JSON.parse(e.data); });
+  es.addEventListener("baglanti", (e) => { durum.bagli = JSON.parse(e.data).bagli; });
+  es.onerror = () => { durum.bagli = false; };
+}
+
+async function komut(ad, onay) {
+  if (onay && prompt(onay) !== "ONAY") { $("bilgi").textContent = "İptal edildi."; return; }
+  const basliklar = { "Content-Type": "application/json" }, token = localStorage.getItem("iha_token");
+  if (token) basliklar["X-IHA-Token"] = token;
+  const yanit = await fetch("api/komut", { method: "POST", headers: basliklar, body: JSON.stringify({ komut: ad }) });
+  const govde = await yanit.json().catch(() => ({}));
+  if (yanit.status === 403) {
+    const yeni = prompt("Komut anahtarı (IHA_WEB_TOKEN):");
+    if (yeni) { localStorage.setItem("iha_token", yeni); return komut(ad); }
+  }
+  $("bilgi").textContent = yanit.ok ? `'${ad}' gönderildi.` : `Hata: ${govde.hata || yanit.status}`;
+}
+$("stop").onclick = () => komut("stop", "Sistemi durdurmak için ONAY yazın:");
+$("devam").onclick = () => komut("devam");
+$("devret").onclick = () => komut("devret");
+
+baglan();
+setInterval(ciz, 250);
+</script>
+</body>
+</html>

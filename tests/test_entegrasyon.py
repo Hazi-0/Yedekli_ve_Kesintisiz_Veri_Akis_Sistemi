@@ -52,11 +52,11 @@ def redis_sunucu():
     p.wait(5)
 
 
-def baslat(port: int, *arg: str) -> subprocess.Popen:
+def baslat(port: int, *arg: str, kira_ms: str = "1000") -> subprocess.Popen:
     env = {
         **os.environ,
         "IHA_REDIS_PORT": str(port),
-        "IHA_LIDER_KIRA_MS": "1000",
+        "IHA_LIDER_KIRA_MS": kira_ms,
         "IHA_HEARTBEAT_S": "0.25",
         "IHA_HEARTBEAT_TTL_S": "2",
         "IHA_SAHIPLEN_MS": "500",
@@ -84,7 +84,7 @@ def test_kill9_failover_veri_kaybi_yok(redis_sunucu):
     try:
         assert bekle(lambda: r.get("iha:lider") is not None)
         ADET = 120
-        sim = baslat(port, "simulator", "--periyot", "0.05", "--adet", str(ADET), "--seed", "7")
+        sim = baslat(port, "simulator", "--periyot", "0.05", "--adet", str(ADET), "--seed", "7", "--iha-sayisi", "2")
         surecler["simulator"] = sim
 
         assert bekle(lambda: r.xlen("iha:islenmis") >= 30)
@@ -96,11 +96,14 @@ def test_kill9_failover_veri_kaybi_yok(redis_sunucu):
         assert bekle(lambda: r.get("iha:lider") == yedek), "yedek devralmadı"
         sim.wait(30)
 
-        def tamam():
-            seqler = {json.loads(v["veri"])["seq"] for _, v in r.xrange("iha:islenmis")}
-            return seqler == set(range(1, ADET + 1))
+        beklenen = {(iha, s) for iha in ("IHA-1", "IHA-2") for s in range(1, ADET + 1)}
 
-        assert bekle(tamam, 20), "bazı paketler işlenmedi"
+        def islenenler():
+            return [(v["iha_id"], v["seq"]) for v in (json.loads(x["veri"]) for _, x in r.xrange("iha:islenmis"))]
+
+        assert bekle(lambda: set(islenenler()) == beklenen, 20), "bazı paketler işlenmedi"
+        # tam olarak bir kez: hiçbir paket iki kez işlenmemeli
+        assert len(islenenler()) == len(beklenen)
         assert r.xpending("iha:telemetri", "isleyiciler")["pending"] == 0
         olaylar = [json.loads(o)["tur"] for o in r.lrange("iha:olay_gecmisi", 0, -1)]
         assert "FAILOVER" in olaylar
@@ -130,3 +133,62 @@ def test_stop_simulatoru_durdurur(redis_sunucu):
     finally:
         if sim.poll() is None:
             sim.kill()
+
+
+def test_ag_kaosu_altinda_tam_olarak_bir_kez(redis_sunucu):
+    """Bileşenler Redis'e kaos vekili üzerinden bağlanır; vekil gecikme ekler,
+    bağlantıları rastgele koparır ve periyodik olarak ağı tamamen böler."""
+    port, r = redis_sunucu
+    vekil_port = bos_port()
+    vekil = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "iha",
+            "kaos",
+            "--hedef",
+            f"127.0.0.1:{port}",
+            "--dinle",
+            f"127.0.0.1:{vekil_port}",
+            "--gecikme-ms",
+            "5",
+            "--sapma-ms",
+            "3",
+            "--kopar-olasilik",
+            "0.15",
+            "--bolunme",
+            "3:1.5",
+            "--tohum",
+            "1",
+        ],
+        cwd=KOK,
+        env={**os.environ, "PYTHONPATH": str(KOK)},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    surecler = [vekil]
+    try:
+        time.sleep(0.5)
+        for sid in ("sunucu-1", "sunucu-2"):
+            surecler.append(baslat(vekil_port, "sunucu", "--id", sid))
+        ADET = 150
+        sim = baslat(
+            vekil_port, "simulator", "--periyot", "0.04", "--adet", str(ADET), "--seed", "3", "--iha-sayisi", "2"
+        )
+        surecler.append(sim)
+        assert sim.wait(90) == 0
+        beklenen = {(iha, s) for iha in ("IHA-1", "IHA-2") for s in range(1, ADET + 1)}
+
+        def islenenler():
+            return [(v["iha_id"], v["seq"]) for v in (json.loads(x["veri"]) for _, x in r.xrange("iha:islenmis"))]
+
+        assert bekle(lambda: set(islenenler()) == beklenen, 40), f"eksik: {len(beklenen - set(islenenler()))}"
+        assert len(islenenler()) == len(beklenen), "tekrar işlenen paket var"
+    finally:
+        for p in surecler:
+            if p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(5)
+                except subprocess.TimeoutExpired:
+                    p.kill()

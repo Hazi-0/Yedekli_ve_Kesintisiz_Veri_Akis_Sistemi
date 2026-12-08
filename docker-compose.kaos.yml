@@ -1,0 +1,36 @@
+# Ağ kaosu altında çalıştırma:
+#   docker compose -f docker-compose.yml -f docker-compose.kaos.yml up --build
+# Sunucular ve simülatör Redis'e doğrudan değil, gecikme ekleyen, bağlantıları
+# rastgele koparan ve her 30 saniyede 5 saniyelik ağ bölünmesi yaratan vekil
+# üzerinden bağlanır. Veri kaybı ve tekrar olmamalıdır:
+#   docker compose run --rm izle izle --olaylar 30
+
+x-kaos-ortam: &kaos-ortam
+  IHA_REDIS_HOST: kaos
+  IHA_REDIS_PORT: "6380"
+
+services:
+  kaos:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: ["kaos", "--hedef", "redis:6379", "--dinle", "0.0.0.0:6380",
+              "--gecikme-ms", "20", "--sapma-ms", "10", "--kopar-olasilik", "0.05", "--bolunme", "30:5"]
+
+  sunucu-1:
+    environment: *kaos-ortam
+    depends_on:
+      kaos:
+        condition: service_started
+  sunucu-2:
+    environment: *kaos-ortam
+    depends_on:
+      kaos:
+        condition: service_started
+  simulator:
+    environment: *kaos-ortam
+    depends_on:
+      kaos:
+        condition: service_started

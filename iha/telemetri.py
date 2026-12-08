@@ -14,6 +14,8 @@ BATARYA_MIN, BATARYA_MAX = 0.0, 100.0  # %
 ZORUNLU_ALANLAR = ("ts", "seq", "hiz", "irtifa", "batarya", "x", "y")
 SAYISAL_ALANLAR = ("ts", "hiz", "irtifa", "batarya", "x", "y")
 
+VARSAYILAN_IHA = "IHA-1"
+
 BIRIMLER = {
     "hiz": "km/sa",
     "irtifa": "m",
@@ -50,9 +52,20 @@ def dogrula(veri: Any) -> dict[str, Any]:
         temiz["seq"] = int(veri["seq"])
     except (TypeError, ValueError):
         raise TelemetriHatasi(f"'seq' tam sayı değil: {veri['seq']!r}") from None
+    iha_id = str(veri.get("iha_id") or VARSAYILAN_IHA).strip()
+    if not iha_id or len(iha_id) > 64:
+        raise TelemetriHatasi(f"'iha_id' geçersiz: {veri.get('iha_id')!r}")
+    temiz["iha_id"] = iha_id
     temiz["anomali"] = bool(veri.get("anomali", False))
     temiz["anomali_nedeni"] = str(veri.get("anomali_nedeni", "") or "")
     return temiz
+
+
+def iha_kimligi(veri: Any) -> str:
+    """Ham (doğrulanmamış) paketten İHA kimliğini çıkarır; bulunamazsa varsayılanı döner."""
+    if isinstance(veri, dict) and veri.get("iha_id"):
+        return str(veri["iha_id"]).strip()[:64] or VARSAYILAN_IHA
+    return VARSAYILAN_IHA
 
 
 def kodla(veri: dict[str, Any]) -> str:

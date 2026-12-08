@@ -97,3 +97,40 @@ def test_redis_dinleyici_kuyruga_aktarir(ayarlar, fabrika, r):
         assert {"baglanti", "kume", "ham"} <= turler
     finally:
         d.bitir.set()
+
+
+def test_coklu_iha_secimi():
+    m = ArayuzModeli()
+    for seq in range(1, 4):
+        for iha in ("IHA-2", "IHA-10", "IHA-1"):
+            m.isle(
+                "islenmis",
+                {"veri": paket(seq, iha_id=iha, hiz=200.0 + seq), "bulgular": [], "seviye": "NORMAL", "iha_id": iha},
+                float(seq),
+            )
+    assert m.iha_listesi() == ["IHA-1", "IHA-2", "IHA-10"]
+    assert m.secili_iha == "IHA-2"  # ilk gelen
+    assert m.secili_paket == 3 and m.paket == 9
+    m.iha_sec("IHA-10")
+    assert m.son_veri["iha_id"] == "IHA-10"
+    assert len(m.secili.rota) == 3
+    m.iha_sec("YOK")
+    assert m.secili_iha == "IHA-10"
+
+
+def test_rota_projeksiyonu_olcek_ve_yon():
+    from iha.arayuz_model import rota_projeksiyonu
+
+    rotalar = {
+        "IHA-1": [(39.0, 32.0, False), (39.1, 32.0, False)],  # kuzeye 0.1°
+        "IHA-2": [(39.0, 32.0, False), (39.0, 32.1, True)],  # doğuya 0.1°
+    }
+    proj, km_px = rota_projeksiyonu(rotalar, 400, 400, kenar=0)
+    (x0, y0, _), (x1, y1, _) = proj["IHA-1"]
+    assert y1 < y0 and abs(x1 - x0) < 1e-6  # kuzey yukarı
+    (a0, b0, _), (a1, b1, an) = proj["IHA-2"]
+    assert a1 > a0 and abs(b1 - b0) < 1e-6 and an is True
+    # boylam derecesi enlemde kısalır: doğu adımı kuzey adımından kısa çizilmeli
+    assert (a1 - a0) < (y0 - y1)
+    assert 0 < km_px < 1
+    assert rota_projeksiyonu({}, 100, 100) == ({}, 0.0)

@@ -42,8 +42,9 @@ def kume_durumu(r: Any) -> dict[str, Any]:
     pipe.pttl(cfg.ANAHTAR_LIDER)
     pipe.get(cfg.ANAHTAR_SON_SEQ)
     pipe.get(cfg.ANAHTAR_SISTEM_DURUMU)
+    pipe.hgetall(cfg.ANAHTAR_SON_SEQ_IHA)
     sonuc = pipe.execute()
-    hb_listesi, (lider, kira_ms, son_seq, sistem) = sonuc[: len(idler)], sonuc[len(idler) :]
+    hb_listesi, (lider, kira_ms, son_seq, sistem, iha_seq) = sonuc[: len(idler)], sonuc[len(idler) :]
 
     sunucular = []
     for sid, hb in zip(idler, hb_listesi, strict=True):
@@ -81,6 +82,7 @@ def kume_durumu(r: Any) -> dict[str, Any]:
         "kira_kalan_ms": kira_ms if kira_ms and kira_ms > 0 else 0,
         "son_seq": int(son_seq) if son_seq is not None else None,
         "sistem": sistem or "CALISIYOR",
+        "ihalar": {k: int(v) for k, v in (iha_seq or {}).items()},
         "sunucular": sunucular,
         "bekleyen": bekleyen,
         "okunmamis": gecikme,
@@ -102,6 +104,8 @@ def _yazdir(d: dict[str, Any]) -> None:
     print(f"İHA Yedekli Veri Akışı — {time.strftime('%H:%M:%S')}   sistem: {d['sistem']}")
     print(f"Lider: {d['lider'] or 'YOK!'}  (kira {d['kira_kalan_ms']} ms)   son seq: {d['son_seq']}")
     print(f"Onay bekleyen: {d['bekleyen']}   okunmamış: {d['okunmamis']}")
+    if d.get("ihalar"):
+        print("İHA'lar: " + ", ".join(f"{k} (seq {v})" for k, v in sorted(d["ihalar"].items())))
     print()
     print(f"{'SUNUCU':<22}{'ROL':<12}{'İŞLENEN':>9}{'ANOMALİ':>9}{'KAYIP':>7}{'SON SEQ':>9}{'HB(s)':>7}")
     for s in d["sunucular"]:
