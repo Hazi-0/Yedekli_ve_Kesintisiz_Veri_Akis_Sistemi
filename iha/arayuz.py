@@ -1,0 +1,375 @@
+"""CustomTkinter komuta-kontrol arayüzü.
+
+* Sunucu kartları: her sunucunun gerçek rolü (AKTİF / YEDEK / ÇEVRİMDIŞI),
+  işlediği paket sayısı ve heartbeat gecikmesi.
+* Sistem modu: NORMAL, YEDEKSİZ (tek sunucu), DEGRADE (sunucu yok; arayüz ham
+  veriyi kendisi doğrular), DURDURULDU, BAĞLANTI YOK.
+* Canlı telemetri, hız/irtifa/batarya grafikleri, anomali uyarıları.
+* Olay günlüğü (failover, devralma, STOP...).
+* Acil STOP (onaylı), DEVAM, manuel DEVRET (failover tatbikatı), CSV kaydı.
+"""
+
+from __future__ import annotations
+
+import os
+import queue
+import time
+from datetime import datetime
+from typing import Any
+
+os.environ.setdefault("CUSTOMTKINTER_DISABLE_DARKDETECT", "1")
+
+import customtkinter as ctk  # noqa: E402
+
+from . import config as cfg  # noqa: E402
+from . import komut  # noqa: E402
+from .anomali import KRITIK, UYARI  # noqa: E402
+from .arayuz_model import (  # noqa: E402
+    MOD_BAGLANTI_YOK,
+    MOD_DEGRADE,
+    MOD_DURDURULDU,
+    MOD_NORMAL,
+    MOD_YEDEKSIZ,
+    ArayuzModeli,
+    RedisDinleyici,
+)
+from .izleme import CEVRIMDISI  # noqa: E402
+from .kayit import CsvKaydedici  # noqa: E402
+from .redis_baglanti import redis_baglan  # noqa: E402
+from .telemetri import BIRIMLER  # noqa: E402
+
+UI_POLL_MS = 200
+UYARI_TUT_S = 8.0
+
+RENK_ROL = {"AKTIF": "#1E8E3E", "YEDEK": "#1A73E8", CEVRIMDISI: "#6B6B6B"}
+RENK_MOD = {
+    MOD_NORMAL: "#1E8E3E",
+    MOD_YEDEKSIZ: "#E37400",
+    MOD_DEGRADE: "#C5221F",
+    MOD_DURDURULDU: "#8B0000",
+    MOD_BAGLANTI_YOK: "#6B6B6B",
+}
+RENK_SEVIYE = {KRITIK: "#FF453A", UYARI: "#FFB020"}
+OLAY_RENK = {"FAILOVER": "#FF9F0A", "DEVRALMA": "#FF9F0A", "STOP": "#FF453A", "YEDEK": "#64B5F6", "LIDER": "#34C759"}
+
+
+class Grafik(ctk.CTkFrame):
+    """Hafif çizgi grafik (Canvas); ek bağımlılık gerektirmez."""
+
+    def __init__(self, parent: Any, baslik: str, renk: str, birim: str) -> None:
+        super().__init__(parent, fg_color=("gray22", "gray17"), corner_radius=8)
+        self.baslik = baslik
+        self.renk = renk
+        self.birim = birim
+        self.etiket = ctk.CTkLabel(self, text=baslik, font=ctk.CTkFont(size=12, weight="bold"), anchor="w")
+        self.etiket.pack(fill="x", padx=8, pady=(6, 0))
+        self.canvas = ctk.CTkCanvas(self, height=90, bg="#1c1c1c", highlightthickness=0)
+        self.canvas.pack(fill="both", expand=True, padx=6, pady=6)
+
+    def ciz(self, degerler: list[float]) -> None:
+        c = self.canvas
+        c.delete("all")
+        w = max(10, c.winfo_width())
+        h = max(10, c.winfo_height())
+        if len(degerler) < 2:
+            c.create_text(w / 2, h / 2, text="veri bekleniyor", fill="#777")
+            return
+        lo, hi = min(degerler), max(degerler)
+        if hi - lo < 1e-9:
+            hi, lo = hi + 1, lo - 1
+        pad = 6
+        n = len(degerler)
+        noktalar: list[float] = []
+        for i, v in enumerate(degerler):
+            noktalar.append(pad + (w - 2 * pad) * i / (n - 1))
+            noktalar.append(h - pad - (h - 2 * pad) * (v - lo) / (hi - lo))
+        c.create_line(*noktalar, fill=self.renk, width=2, smooth=True)
+        c.create_text(4, 4, anchor="nw", text=f"{hi:.0f}", fill="#888", font=("TkDefaultFont", 8))
+        c.create_text(4, h - 4, anchor="sw", text=f"{lo:.0f}", fill="#888", font=("TkDefaultFont", 8))
+        self.etiket.configure(text=f"{self.baslik}: {degerler[-1]:.1f} {self.birim}")
+
+
+class SunucuKarti(ctk.CTkFrame):
+    def __init__(self, parent: Any, sid: str) -> None:
+        super().__init__(parent, fg_color=("gray20", "gray15"), corner_radius=8)
+        self.ad = ctk.CTkLabel(self, text=sid.upper(), font=ctk.CTkFont(size=15, weight="bold"))
+        self.ad.pack(pady=(10, 4), padx=10)
+        self.rol = ctk.CTkLabel(self, text="?", corner_radius=6, width=120, font=ctk.CTkFont(size=13, weight="bold"))
+        self.rol.pack(pady=4)
+        self.detay = ctk.CTkLabel(self, text="", font=ctk.CTkFont(size=11), justify="left")
+        self.detay.pack(pady=(4, 10), padx=10)
+
+    def guncelle(self, s: Any, lider: str | None) -> None:
+        rol = s.rol
+        metin = {"AKTIF": "AKTİF", "YEDEK": "YEDEK", CEVRIMDISI: "ÇEVRİMDIŞI"}.get(rol, rol)
+        if rol == "AKTIF" and lider == s.id:
+            metin += " ★"
+        self.rol.configure(text=metin, fg_color=RENK_ROL.get(rol, "#444"))
+        if s.cevrimici:
+            satirlar = [
+                f"İşlenen: {s.islenen}",
+                f"Anomali: {s.anomali}",
+                f"Kayıp: {s.kayip}",
+                f"Heartbeat: {s.gecikme_s:.1f} s önce",
+            ]
+            self.detay.configure(text="\n".join(satirlar))
+        else:
+            self.detay.configure(text="Heartbeat yok")
+
+
+class Uygulama(ctk.CTk):
+    def __init__(self) -> None:
+        super().__init__()
+        self.title("İHA Komuta Kontrol ve Haberleşme Sistemi")
+        self.geometry("1180x760")
+        self.minsize(1000, 640)
+        self.ayarlar = cfg.Ayarlar()
+        self.model = ArayuzModeli()
+        self.kuyruk: queue.Queue = queue.Queue()
+        self.kaydedici: CsvKaydedici | None = None
+        self.uyari_until = 0.0
+        self.kartlar: dict[str, SunucuKarti] = {}
+        self._gosterilen_olay = 0
+        self._arayuzu_kur()
+        self.dinleyici = RedisDinleyici(self.kuyruk, self.ayarlar)
+        self.dinleyici.start()
+        self.after(UI_POLL_MS, self._dongu)
+        self.protocol("WM_DELETE_WINDOW", self._kapat)
+
+    # --- düzen ---------------------------------------------------------------
+    def _arayuzu_kur(self) -> None:
+        ust = ctk.CTkFrame(self, fg_color="transparent")
+        ust.pack(fill="x", padx=10, pady=(10, 0))
+        ctk.CTkLabel(ust, text="Yedekli Kesintisiz Veri Akışı", font=ctk.CTkFont(size=18, weight="bold")).pack(
+            side="left"
+        )
+        self.lbl_mod = ctk.CTkLabel(
+            ust, text="...", corner_radius=6, width=150, font=ctk.CTkFont(size=13, weight="bold")
+        )
+        self.lbl_mod.pack(side="right", padx=4)
+        self.lbl_lider = ctk.CTkLabel(ust, text="Lider: -", font=ctk.CTkFont(size=12))
+        self.lbl_lider.pack(side="right", padx=12)
+
+        govde = ctk.CTkFrame(self, fg_color="transparent")
+        govde.pack(fill="both", expand=True, padx=10, pady=10)
+        govde.columnconfigure(0, weight=0, minsize=200)
+        govde.columnconfigure(1, weight=3)
+        govde.columnconfigure(2, weight=2)
+        govde.rowconfigure(0, weight=1)
+
+        # Sol: sunucu kartları
+        self.kart_alani = ctk.CTkScrollableFrame(govde, label_text="Sunucular", width=200)
+        self.kart_alani.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+
+        # Orta: telemetri + grafikler
+        orta = ctk.CTkFrame(govde, fg_color="transparent")
+        orta.grid(row=0, column=1, sticky="nsew")
+        tel = ctk.CTkFrame(orta, fg_color=("gray20", "gray15"), corner_radius=8)
+        tel.pack(fill="x")
+        self.lbl_uyari = ctk.CTkLabel(tel, text="", font=ctk.CTkFont(size=13, weight="bold"), wraplength=520)
+        self.lbl_uyari.pack(pady=(8, 2))
+        izgara = ctk.CTkFrame(tel, fg_color="transparent")
+        izgara.pack(fill="x", padx=12, pady=4)
+        self.degerler: dict[str, ctk.CTkLabel] = {}
+        alanlar = [
+            ("hiz", f"Hız ({BIRIMLER['hiz']})"),
+            ("irtifa", f"İrtifa ({BIRIMLER['irtifa']})"),
+            ("batarya", "Batarya (%)"),
+            ("x", "Enlem"),
+            ("y", "Boylam"),
+            ("seq", "Paket no"),
+        ]
+        for i, (key, etiket) in enumerate(alanlar):
+            r, c = divmod(i, 3)
+            kutu = ctk.CTkFrame(izgara, fg_color="transparent")
+            kutu.grid(row=r, column=c, sticky="w", padx=8, pady=4)
+            izgara.columnconfigure(c, weight=1)
+            ctk.CTkLabel(kutu, text=etiket, font=ctk.CTkFont(size=11), text_color="gray65").pack(anchor="w")
+            val = ctk.CTkLabel(kutu, text="--", font=ctk.CTkFont(size=20, weight="bold"))
+            val.pack(anchor="w")
+            self.degerler[key] = val
+        self.bat_bar = ctk.CTkProgressBar(tel)
+        self.bat_bar.set(0)
+        self.bat_bar.pack(fill="x", padx=20, pady=(2, 6))
+        self.lbl_kaynak = ctk.CTkLabel(tel, text="İşleyen: -", font=ctk.CTkFont(size=11), text_color="gray65")
+        self.lbl_kaynak.pack(pady=(0, 8))
+
+        self.grafikler = {
+            "hiz": Grafik(orta, "Hız", "#4FC3F7", "km/sa"),
+            "irtifa": Grafik(orta, "İrtifa", "#81C784", "m"),
+            "batarya": Grafik(orta, "Batarya", "#FFB74D", "%"),
+        }
+        for g in self.grafikler.values():
+            g.pack(fill="both", expand=True, pady=(8, 0))
+
+        # Sağ: istatistik + olay günlüğü
+        sag = ctk.CTkFrame(govde, fg_color=("gray20", "gray15"), corner_radius=8)
+        sag.grid(row=0, column=2, sticky="nsew", padx=(8, 0))
+        self.lbl_istat = ctk.CTkLabel(sag, text="", justify="left", font=ctk.CTkFont(size=12))
+        self.lbl_istat.pack(anchor="w", padx=12, pady=(10, 6))
+        ctk.CTkLabel(sag, text="Olay günlüğü", font=ctk.CTkFont(size=13, weight="bold")).pack(anchor="w", padx=12)
+        self.gunluk = ctk.CTkTextbox(sag, font=ctk.CTkFont(family="Consolas", size=11), wrap="word")
+        self.gunluk.pack(fill="both", expand=True, padx=8, pady=8)
+        for etiket, renk in OLAY_RENK.items():
+            self.gunluk.tag_config(etiket, foreground=renk)
+        self.gunluk.configure(state="disabled")
+
+        # Alt: butonlar + durum çubuğu
+        alt = ctk.CTkFrame(self, fg_color="transparent")
+        alt.pack(fill="x", padx=10, pady=(0, 6), side="bottom")
+        self.btn_kayit = ctk.CTkButton(alt, text="● Kaydı başlat", width=140, command=self._kayit_degistir)
+        self.btn_kayit.pack(side="left", padx=4)
+        ctk.CTkButton(alt, text="⇄ Failover tatbikatı", width=160, command=self._devret).pack(side="left", padx=4)
+        ctk.CTkButton(
+            alt, text="▶ DEVAM", width=110, fg_color="#1E8E3E", hover_color="#167031", command=self._devam
+        ).pack(side="left", padx=4)
+        ctk.CTkButton(
+            alt,
+            text="ACİL DURUM — SİSTEMİ DURDUR",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            fg_color="#8B0000",
+            hover_color="#A52A2A",
+            height=44,
+            command=self._acil_stop,
+        ).pack(side="left", fill="x", expand=True, padx=4)
+        self.lbl_durum = ctk.CTkLabel(self, text="Redis: bağlantı kuruluyor...", font=ctk.CTkFont(size=11), anchor="w")
+        self.lbl_durum.pack(fill="x", padx=14, side="bottom")
+
+    # --- döngü ---------------------------------------------------------------
+    def _dongu(self) -> None:
+        simdi = time.time()
+        try:
+            for _ in range(500):
+                tur, veri = self.kuyruk.get_nowait()
+                onceki_bulgular = self.model.paket
+                self.model.isle(tur, veri, simdi)
+                if self.model.paket != onceki_bulgular and self.model.son_bulgular:
+                    self.uyari_until = simdi + UYARI_TUT_S
+                    self._uyari_goster()
+        except queue.Empty:
+            pass
+        self._ciz(simdi)
+        self.after(UI_POLL_MS, self._dongu)
+
+    def _uyari_goster(self) -> None:
+        b = self.model.son_bulgular
+        metin = "UYARI: " + " • ".join(x.get("mesaj", "") for x in b[:3])
+        self.lbl_uyari.configure(text=metin, text_color=RENK_SEVIYE.get(self.model.son_seviye, "#FFB020"))
+
+    def _ciz(self, simdi: float) -> None:
+        m = self.model
+        mod = m.mod(simdi)
+        self.lbl_mod.configure(text=mod, fg_color=RENK_MOD.get(mod, "#444"))
+        self.lbl_lider.configure(text=f"Lider: {m.kume.get('lider') or 'YOK'}")
+
+        for key, lbl in self.degerler.items():
+            if key in m.son_veri:
+                v = m.son_veri[key]
+                lbl.configure(text=f"{v:.5f}" if key in ("x", "y") else str(v))
+        if "batarya" in m.son_veri:
+            try:
+                self.bat_bar.set(max(0.0, min(1.0, float(m.son_veri["batarya"]) / 100)))
+            except (TypeError, ValueError):
+                pass
+        yas = m.veri_yasi(simdi)
+        yas_metin = "veri bekleniyor" if yas is None else f"{yas:.1f} s önce"
+        self.lbl_kaynak.configure(text=f"İşleyen: {m.isleyen or '-'}   •   Son veri: {yas_metin}")
+        if self.uyari_until < simdi:
+            self.lbl_uyari.configure(text="")
+
+        for k, g in self.grafikler.items():
+            g.ciz(list(m.gecmis[k]))
+
+        self._kartlari_guncelle()
+        self._gunlugu_guncelle()
+
+        k = m.kume
+        kayit = f"\nKayıt: {self.kaydedici.satir} satır" if self.kaydedici else ""
+        self.lbl_istat.configure(
+            text=(
+                f"Alınan paket: {m.paket}\nAnomalili: {m.anomali}  (kritik {m.kritik})\n"
+                f"Son seq (sunucu): {k.get('son_seq')}\nOnay bekleyen: {k.get('bekleyen', 0)}"
+                f"   Okunmamış: {k.get('okunmamis')}{kayit}"
+            )
+        )
+        self.lbl_durum.configure(text=f"Redis: {m.baglanti_mesaji}")
+
+    def _kartlari_guncelle(self) -> None:
+        sunucular = self.model.kume.get("sunucular", [])
+        for s in sunucular:
+            if s.id not in self.kartlar:
+                kart = SunucuKarti(self.kart_alani, s.id)
+                kart.pack(fill="x", pady=4, padx=2)
+                self.kartlar[s.id] = kart
+            self.kartlar[s.id].guncelle(s, self.model.kume.get("lider"))
+
+    def _gunlugu_guncelle(self) -> None:
+        fark = self.model.olay_sayaci - self._gosterilen_olay
+        if fark <= 0:
+            return
+        yeni = list(self.model.olaylar)[-fark:]
+        self._gosterilen_olay = self.model.olay_sayaci
+        self.gunluk.configure(state="normal")
+        for o in yeni:
+            z = datetime.fromtimestamp(o.get("zaman", time.time())).strftime("%H:%M:%S")
+            self.gunluk.insert("end", f"{z} {o.get('mesaj', '')}\n", o.get("tur", ""))
+        self.gunluk.see("end")
+        self.gunluk.configure(state="disabled")
+
+    # --- komutlar -------------------------------------------------------------
+    def _redis(self) -> Any:
+        r = redis_baglan(self.ayarlar.redis)
+        if r is None:
+            self.lbl_durum.configure(text="Redis bağlı değil; komut gönderilemedi.")
+        return r
+
+    def _acil_stop(self) -> None:
+        onay = ctk.CTkInputDialog(text="Sistemi durdurmak için ONAY yazın:", title="Acil durum")
+        if (onay.get_input() or "").strip().upper() != "ONAY":
+            self.lbl_durum.configure(text="STOP iptal edildi.")
+            return
+        r = self._redis()
+        if r:
+            komut.acil_stop(r, "arayuz")
+            self.lbl_durum.configure(text="ACİL DURUM (STOP) gönderildi.")
+
+    def _devam(self) -> None:
+        r = self._redis()
+        if r:
+            komut.devam(r, "arayuz")
+
+    def _devret(self) -> None:
+        r = self._redis()
+        if r:
+            komut.devret(r, kaynak="arayuz")
+
+    def _kayit_degistir(self) -> None:
+        if self.kaydedici is None:
+            os.makedirs("kayitlar", exist_ok=True)
+            yol = os.path.join("kayitlar", datetime.now().strftime("ucus_%Y%m%d_%H%M%S.csv"))
+            self.kaydedici = CsvKaydedici(yol)
+            self.model.kayit_dinleyicileri.append(self.kaydedici.yaz)
+            self.btn_kayit.configure(text="■ Kaydı durdur", fg_color="#C5221F")
+            self.lbl_durum.configure(text=f"Kayıt başladı: {yol}")
+        else:
+            self.model.kayit_dinleyicileri.remove(self.kaydedici.yaz)
+            self.kaydedici.kapat()
+            self.lbl_durum.configure(text=f"Kayıt kaydedildi: {self.kaydedici.yol} ({self.kaydedici.satir} satır)")
+            self.kaydedici = None
+            self.btn_kayit.configure(text="● Kaydı başlat", fg_color=["#3B8ED0", "#1F6AA5"])
+
+    def _kapat(self) -> None:
+        self.dinleyici.bitir.set()
+        if self.kaydedici:
+            self.kaydedici.kapat()
+        self.destroy()
+
+
+def main(argv: list[str] | None = None) -> None:
+    ctk.set_appearance_mode("dark")
+    ctk.set_default_color_theme("blue")
+    Uygulama().mainloop()
+
+
+if __name__ == "__main__":
+    main()
