@@ -48,6 +48,16 @@ services:
     <<: *iha
     command: ["simulator"]
 
+  # Tarayıcı arayüzü: http://localhost:8080
+  # Komut butonları (STOP/DEVAM/DEVRET) için .env dosyasında IHA_WEB_TOKEN tanımlayın.
+  web:
+    <<: *iha
+    command: ["web", "--host", "0.0.0.0", "--port", "8080"]
+    environment:
+      IHA_REDIS_HOST: redis
+      IHA_WEB_TOKEN: ${IHA_WEB_TOKEN:-}
+    ports: ["127.0.0.1:8080:8080"]
+
   izle:
     <<: *iha
     profiles: ["araclar"]

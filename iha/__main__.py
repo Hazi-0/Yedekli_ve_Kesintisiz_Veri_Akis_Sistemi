@@ -8,6 +8,7 @@ KOMUTLAR = {
     "simulator": ("iha.simulator", "Telemetri simülatörünü başlat"),
     "sunucu": ("iha.sunucu", "Aktif/yedek işleme sunucusunu başlat"),
     "arayuz": ("iha.arayuz", "Komuta-kontrol arayüzünü aç"),
+    "web": ("iha.web", "Tarayıcı tabanlı izleme arayüzünü başlat"),
     "izle": ("iha.izleme", "Küme durumunu terminalde izle"),
     "kayit": ("iha.kayit", "Uçuş kaydını dışa aktar / yeniden oynat"),
     "komut": ("iha.komut", "Sisteme komut gönder (stop, devam, devret)"),

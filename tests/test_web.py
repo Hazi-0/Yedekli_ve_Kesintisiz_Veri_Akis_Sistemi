@@ -1,0 +1,95 @@
+import json
+import threading
+import time
+import urllib.error
+import urllib.request
+
+import pytest
+
+from iha import config as cfg
+from iha.web import web_sunucusu
+
+
+@pytest.fixture
+def web(ayarlar, fabrika):
+    olusturulanlar = []
+
+    def _baslat(token=None):
+        httpd, yay = web_sunucusu("127.0.0.1", 0, ayarlar, redis_fabrika=fabrika, token=token)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        olusturulanlar.append((httpd, yay))
+        return f"http://127.0.0.1:{httpd.server_address[1]}", yay
+
+    yield _baslat
+    for httpd, yay in olusturulanlar:
+        yay.durdur()
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def komut(url, ad, token=None):
+    istek = urllib.request.Request(
+        url + "/api/komut", data=json.dumps({"komut": ad}).encode(), headers={"Content-Type": "application/json"}
+    )
+    if token:
+        istek.add_header("X-IHA-Token", token)
+    try:
+        with urllib.request.urlopen(istek, timeout=3) as y:
+            return y.status, json.loads(y.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def test_sayfa_ve_durum(web):
+    url, _ = web()
+    sayfa = urllib.request.urlopen(url + "/", timeout=3).read().decode()
+    assert "Yedekli Kesintisiz Veri Akışı" in sayfa and "EventSource" in sayfa
+    d = json.loads(urllib.request.urlopen(url + "/api/durum", timeout=3).read())
+    assert d["komut_yetkili"] is True
+    with pytest.raises(urllib.error.HTTPError):
+        urllib.request.urlopen(url + "/yok", timeout=3)
+
+
+def test_yerel_komutlar(web, r):
+    url, _ = web()
+    assert komut(url, "stop")[0] == 200
+    assert r.get(cfg.ANAHTAR_SISTEM_DURUMU) == "DURDURULDU"
+    assert komut(url, "devam")[0] == 200
+    assert r.get(cfg.ANAHTAR_SISTEM_DURUMU) == "CALISIYOR"
+    assert komut(url, "rm -rf")[0] == 400
+
+
+def test_token_zorunlu(web, r):
+    url, _ = web(token="gizli")
+    assert komut(url, "stop")[0] == 403
+    assert komut(url, "stop", token="yanlis")[0] == 403
+    assert r.get(cfg.ANAHTAR_SISTEM_DURUMU) is None
+    assert komut(url, "stop", token="gizli")[0] == 200
+
+
+def test_sse_akisi(web, r):
+    url, yay = web()
+    olaylar = []
+
+    def oku():
+        with urllib.request.urlopen(url + "/akis", timeout=5) as y:
+            tur = None
+            for satir in y:
+                satir = satir.decode().strip()
+                if satir.startswith("event:"):
+                    tur = satir.split(":", 1)[1].strip()
+                elif satir.startswith("data:") and tur:
+                    olaylar.append((tur, json.loads(satir.split(":", 1)[1])))
+                    if tur == "islenmis":
+                        return
+
+    t = threading.Thread(target=oku, daemon=True)
+    t.start()
+    bitis = time.time() + 5
+    while time.time() < bitis and t.is_alive():
+        r.publish(cfg.KANAL_ISLENMIS, json.dumps({"veri": {"seq": 1, "iha_id": "IHA-7"}, "bulgular": []}))
+        time.sleep(0.1)
+    t.join(1)
+    turler = {t for t, _ in olaylar}
+    assert "islenmis" in turler and "baglanti" in turler
+    assert any(v.get("veri", {}).get("iha_id") == "IHA-7" for t, v in olaylar if t == "islenmis")

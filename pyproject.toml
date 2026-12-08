@@ -17,6 +17,9 @@ iha = "iha.__main__:main"
 [tool.setuptools]
 packages = ["iha"]
 
+[tool.setuptools.package-data]
+iha = ["web_static/*.html"]
+
 [tool.ruff]
 line-length = 120
 target-version = "py310"

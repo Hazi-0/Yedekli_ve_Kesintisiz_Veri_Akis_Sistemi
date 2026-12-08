@@ -14,6 +14,7 @@ Amaç, komuta-kontrol sistemlerinde verinin nasıl kesintisiz akması gerektiği
 - **Simülatör tarafında tampon:** Redis'e ulaşılamazsa paketler yerelde biriktirilir ve bağlantı dönünce sırasıyla gönderilir.
 - **Çok katmanlı anomali tespiti:** sınır kontrolü, değişim hızı, konum sıçraması (haversine), batarya davranışı, kayıp/tekrar/sırası bozuk paket, düşük batarya ve EWMA z-skoru ile istatistiksel tespit.
 - **Arayüz:** sunucuların gerçek rolleri, sistem modu (NORMAL / YEDEKSİZ / DEGRADE / DURDURULDU), canlı grafikler, olay günlüğü, onaylı acil STOP, failover tatbikatı, CSV uçuş kaydı. Hiç sunucu kalmasa bile arayüz ham veriyi kendisi doğrulamaya devam eder.
+- **Web arayüzü:** `python -m iha web` ile tarayıcıdan canlı izleme (Server-Sent Events): sunucu kartları, grafikler, rota, olay günlüğü ve anahtarla korunan komut butonları. Ek bağımlılık gerektirmez.
 - **Ağ kaosu testi:** `python -m iha kaos` Redis önüne gecikme ekleyen, bağlantıları rastgele koparan ve ağı periyodik olarak bölen bir vekil koyar. Otomatik test bu koşullar altında her paketin tam olarak bir kez işlendiğini doğrular.
 - **İzleme:** Prometheus + Grafana panosu ve uyarı kuralları (lider yok, iki lider, yedek yok, paket kaybı, sık failover) `docker compose --profile izleme up` ile gelir. Arayüzde İHA rotaları harita benzeri bir sekmede çizilir.
 - **Operasyon:** `/saglik` ve `/metrikler` (Prometheus) uç noktaları, Docker Compose, terminal izleme aracı, uçuş kaydını dışa aktarma ve yeniden oynatma, Redis Sentinel desteği.
@@ -69,7 +70,11 @@ docker compose --profile izleme up --build                          # + Promethe
 docker compose -f docker-compose.yml -f docker-compose.kaos.yml up  # ağ kaosu altında çalıştır
 ```
 
-![Grafana panosu](docs/grafana.png)
+Docker Compose web arayüzünü de başlatır: http://localhost:8080
+
+| Web arayüzü | Grafana |
+|---|---|
+| ![Web arayüzü](docs/web.png) | ![Grafana panosu](docs/grafana.png) |
 
 ## Komutlar
 
@@ -80,6 +85,7 @@ Hepsi `python -m iha <komut>` ile de çalışır:
 | `simulator [--iha-sayisi 3] [--periyot 0.5] [--anomali-periyodu 30] [--adet N] [--seed S] [--stop-cikis]` | Telemetri üretir |
 | `sunucu --id sunucu-1 [--saglik-portu 8081] [--kira-ms 3000]` | Aktif/yedek işleme sunucusu |
 | `arayuz` | Komuta-kontrol arayüzü |
+| `web [--host 127.0.0.1] [--port 8080]` | Tarayıcı arayüzü (komutlar dışarıdan `IHA_WEB_TOKEN` ile) |
 | `izle [--json] [--olaylar 20]` | Küme durumunu terminalde izler |
 | `komut stop` / `komut devam` / `komut devret [--hedef sunucu-1]` | Acil durdurma, devam, manuel failover |
 | `kaos --hedef 127.0.0.1:6379 --dinle 127.0.0.1:6380 [--gecikme-ms 20] [--kopar-olasilik 0.05] [--bolunme 30:5]` | Redis önünde ağ arızası enjekte eden vekil |
@@ -136,6 +142,9 @@ iha/
   kayit.py           CSV kayıt, dışa aktarma, tekrar oynatma
   arayuz.py          CustomTkinter arayüzü
   arayuz_model.py    arayüzün GUI'den bağımsız mantığı
+  web.py, web_static/  tarayıcı arayüzü (SSE)
+  kaos.py            ağ arızası enjekte eden vekil
+deploy/              Prometheus, uyarı kuralları, Grafana panosu
 arayuz.py, iha_simulator.py, server.py   geriye dönük uyumlu giriş noktaları
 tests/               pytest testleri
 ```

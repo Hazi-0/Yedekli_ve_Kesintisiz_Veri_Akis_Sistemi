@@ -30,10 +30,10 @@
 - [x] Ağ kaos aracı ve kaos altında tam-bir-kez testi
 - [x] Prometheus + Grafana panosu ve uyarı kuralları
 - [x] Arayüzde rota görünümü
+- [x] Web arayüzü: SSE ile canlı izleme, anahtarla korunan komutlar
 
 ## Sıradakiler
 
 - [ ] Çok sayıda İHA'da yatay ölçekleme: İHA'ları sunucular arasında bölümleme
 - [ ] Rota görünümüne gerçek harita altlığı (tkintermapview)
 - [ ] TLS ve ACL ile Redis kimlik doğrulaması
-- [ ] Web tabanlı arayüz (FastAPI + WebSocket) ile uzaktan izleme
