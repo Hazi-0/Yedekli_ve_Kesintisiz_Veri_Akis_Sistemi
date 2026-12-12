@@ -184,3 +184,48 @@ def test_hatali_bolge_dosyasi_web_i_dusurmez(web, ayarlar, tmp_path):
     url, _ = web()
     d = json.loads(urllib.request.urlopen(url + "/api/durum", timeout=3).read())
     assert d["bolgeler"] == []
+
+
+def test_rapor_ve_csv_indirme(web, r):
+    url, _ = web()
+    for seq in range(1, 4):
+        v = {"iha_id": "IHA-1", "ts": 1000.0 + seq, "seq": seq, "hiz": 200.0, "irtifa": 3000.0}
+        v.update(batarya=80.0, x=39.5, y=32.5)
+        s = {
+            "veri": v,
+            "iha_id": "IHA-1",
+            "seviye": "UYARI",
+            "bulgular": [{"kod": "K", "seviye": "UYARI", "mesaj": "a,b"}],
+        }
+        r.xadd(cfg.STREAM_ISLENMIS, {"veri": json.dumps(v), "sonuc": json.dumps(s)})
+    y = urllib.request.urlopen(url + "/api/rapor.html", timeout=5)
+    assert y.headers["Content-Disposition"].startswith('attachment; filename="ucus_raporu_')
+    sayfa = y.read().decode()
+    assert "<h2>IHA-1</h2>" in sayfa and "web arayüzü" in sayfa
+    y = urllib.request.urlopen(url + "/api/kayit.csv", timeout=5)
+    assert y.headers["Content-Type"].startswith("text/csv")
+    import csv
+    import io
+
+    satirlar = list(csv.DictReader(io.StringIO(y.read().decode())))
+    assert [s["seq"] for s in satirlar] == ["1", "2", "3"] and satirlar[0]["bulgular"] == "a,b"
+    sayfa = urllib.request.urlopen(url + "/", timeout=3).read().decode()
+    assert 'href="api/rapor.html"' in sayfa and 'href="api/kayit.csv"' in sayfa
+
+
+def test_indirme_redis_yokken_503(ayarlar):
+    from iha.web import web_sunucusu
+
+    def kopuk():
+        raise ConnectionError("yok")
+
+    httpd, yay = web_sunucusu("127.0.0.1", 0, ayarlar, redis_fabrika=kopuk)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_address[1]}/api/kayit.csv", timeout=5)
+        assert e.value.code == 503
+    finally:
+        yay.durdur()
+        httpd.shutdown()
+        httpd.server_close()

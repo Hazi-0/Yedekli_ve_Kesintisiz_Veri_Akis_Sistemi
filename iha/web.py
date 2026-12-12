@@ -5,6 +5,7 @@
 * ``GET /``            tek sayfalık arayüz
 * ``GET /akis``        Server-Sent Events: işlenmiş paketler, olaylar, küme durumu
 * ``GET /api/durum``   anlık küme durumu (JSON)
+* ``GET /api/rapor.html`` uçuş raporu (indirme), ``GET /api/kayit.csv`` işlenmiş kayıt
 * ``POST /api/komut``  ``{"komut": "stop" | "devam" | "devret"}``
 
 Komutlar sistemi durdurabildiği için varsayılan olarak yalnızca 127.0.0.1'de
@@ -16,7 +17,9 @@ from __future__ import annotations
 
 import argparse
 import collections
+import csv
 import hmac
+import io
 import json
 import logging
 import os
@@ -29,9 +32,11 @@ from importlib import resources
 from typing import Any
 
 from . import config as cfg
+from . import kayit as kayit_mod
 from . import komut as komut_mod
+from . import rapor
 from .arayuz_model import RedisDinleyici
-from .bolge import BolgeHatasi, bolgeleri_yukle
+from .bolge import Bolge, BolgeHatasi, bolgeleri_yukle
 from .loglama import loglama_kur
 from .redis_baglanti import redis_baglan
 
@@ -41,6 +46,8 @@ ISTEMCI_KUYRUK = 500
 KALP_ATISI_S = 15.0
 # Aynı anda en fazla bu kadar canlı akış (SSE) bağlantısı; fazlası 503 alır.
 AZAMI_ISTEMCI = int(os.environ.get("IHA_WEB_AZAMI_ISTEMCI", "100"))
+# İndirilen rapor/CSV için okunacak en fazla işlenmiş kayıt
+AZAMI_INDIRME = 50_000
 YEREL_ADLAR = {"127.0.0.1", "localhost", "::1"}
 # Sayfa yalnızca kendi kaynağından betik/bağlantı kullanır; harita karoları için https görüntülere izin var.
 CSP = (
@@ -174,15 +181,19 @@ def harita_ayarlari() -> dict[str, str]:
     return {"katman": katman, "atif": atif}
 
 
-def bolge_listesi(ayarlar: cfg.Ayarlar) -> list[dict[str, Any]]:
-    """Haritada çizilecek coğrafi sınırlar; dosya hatalıysa uyarı verip boş döner."""
+def _bolge_nesneleri(ayarlar: cfg.Ayarlar) -> list[Bolge]:
     if not ayarlar.bolge_dosyasi:
         return []
     try:
-        return [b.sozluk() for b in bolgeleri_yukle(ayarlar.bolge_dosyasi, ayarlar.bolge_tampon_m)]
+        return bolgeleri_yukle(ayarlar.bolge_dosyasi, ayarlar.bolge_tampon_m)
     except BolgeHatasi as e:
-        log.warning("Bölgeler haritaya eklenemedi: %s", e)
+        log.warning("Bölgeler yüklenemedi: %s", e)
         return []
+
+
+def bolge_listesi(ayarlar: cfg.Ayarlar) -> list[dict[str, Any]]:
+    """Haritada çizilecek coğrafi sınırlar; dosya hatalıysa uyarı verip boş döner."""
+    return [b.sozluk() for b in _bolge_nesneleri(ayarlar)]
 
 
 def isleyici_olustur(
@@ -197,9 +208,11 @@ def isleyici_olustur(
         def log_message(self, *args: Any) -> None:
             pass
 
-        def _gonder(self, kod: int, tur: str, govde: bytes) -> None:
+        def _gonder(self, kod: int, tur: str, govde: bytes, dosya_adi: str | None = None) -> None:
             self.send_response(kod)
             self.send_header("Content-Type", tur)
+            if dosya_adi:
+                self.send_header("Content-Disposition", f'attachment; filename="{dosya_adi}"')
             self.send_header("Content-Length", str(len(govde)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -230,10 +243,41 @@ def isleyici_olustur(
                         "bolgeler": bolgeler,
                     },
                 )
+            elif yol in ("/api/rapor.html", "/api/kayit.csv"):
+                self._indir(yol)
             elif yol.startswith("/vendor/") and (statik := _statik(yol)) is not None:
                 self._gonder(200, statik[1], statik[0])
             else:
                 self._gonder(404, "text/plain; charset=utf-8", b"bulunamadi\n")
+
+        def _indir(self, yol: str) -> None:
+            """Uçuş raporu (HTML) veya işlenmiş kayıt (CSV) indirme."""
+            r = redis_baglan(ayarlar.redis, redis_fabrika)
+            if r is None:
+                self._json(503, {"hata": "Redis bağlı değil"})
+                return
+            try:
+                damga = time.strftime("%Y%m%d_%H%M")
+                if yol.endswith(".html"):
+                    kayitlar = rapor.redisten_oku(r, AZAMI_INDIRME)
+                    bolge_nesneleri = _bolge_nesneleri(ayarlar)
+                    govde = rapor.html_rapor(rapor.grupla(kayitlar), bolge_nesneleri, "web arayüzü").encode()
+                    self._gonder(200, "text/html; charset=utf-8", govde, f"ucus_raporu_{damga}.html")
+                else:
+                    tampon = io.StringIO()
+                    yazici = csv.DictWriter(tampon, fieldnames=kayit_mod.ALANLAR, extrasaction="ignore")
+                    yazici.writeheader()
+                    for _, alanlar in r.xrange(cfg.STREAM_ISLENMIS, count=AZAMI_INDIRME):
+                        try:
+                            yazici.writerow(kayit_mod.csv_satiri(json.loads(alanlar.get("sonuc") or "{}")))
+                        except (json.JSONDecodeError, AttributeError):
+                            continue
+                    self._gonder(200, "text/csv; charset=utf-8", tampon.getvalue().encode(), f"ucus_{damga}.csv")
+            finally:
+                try:
+                    r.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
         def _yerel(self) -> bool:
             return self.client_address[0] in ("127.0.0.1", "::1")
