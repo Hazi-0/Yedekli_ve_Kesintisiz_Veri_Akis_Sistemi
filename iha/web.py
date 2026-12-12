@@ -38,6 +38,26 @@ log = logging.getLogger("iha.web")
 
 ISTEMCI_KUYRUK = 500
 KALP_ATISI_S = 15.0
+# Aynı anda en fazla bu kadar canlı akış (SSE) bağlantısı; fazlası 503 alır.
+AZAMI_ISTEMCI = int(os.environ.get("IHA_WEB_AZAMI_ISTEMCI", "100"))
+YEREL_ADLAR = {"127.0.0.1", "localhost", "::1"}
+# Sayfa yalnızca kendi kaynağından betik/bağlantı kullanır; harita karoları için https görüntülere izin var.
+CSP = (
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: https: http:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+    "form-action 'none'"
+)
+
+
+def _host_adi(deger: str) -> str:
+    """``Host`` / ``Origin`` değerinden yalnızca makine adını çıkarır."""
+    deger = deger.strip().lower()
+    if "://" in deger:
+        deger = deger.split("://", 1)[1]
+    deger = deger.split("/", 1)[0]
+    if deger.startswith("["):  # [::1]:8080
+        return deger[1:].split("]", 1)[0]
+    return deger.rsplit(":", 1)[0] if deger.count(":") == 1 else deger
 
 
 def _jsonla(veri: Any) -> Any:
@@ -170,6 +190,10 @@ def isleyici_olustur(
             self.send_header("Content-Length", str(len(govde)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            if tur.startswith("text/html"):
+                self.send_header("Content-Security-Policy", CSP)
             self.end_headers()
             self.wfile.write(govde)
 
@@ -200,22 +224,57 @@ def isleyici_olustur(
         def _yerel(self) -> bool:
             return self.client_address[0] in ("127.0.0.1", "::1")
 
+        def _istek_guvenli(self) -> str | None:
+            """Tarayıcı üzerinden yapılan saldırılara karşı komut isteğini denetler.
+
+            * CSRF: Başka bir sitenin sayfası operatörün tarayıcısından
+              ``/api/komut``'a istek atamasın diye ``Content-Type`` JSON olmalı
+              (tarayıcı bunun için CORS ön kontrolü yapar, biz izin vermeyiz) ve
+              ``Origin`` başlığı varsa bu sunucuyla aynı olmalı.
+            * DNS rebinding: Anahtar yokken (yalnızca yerel komut) ``Host``
+              başlığı yerel bir ad olmalı.
+            Sorun yoksa None, varsa hata mesajı döner.
+            """
+            tur = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if tur != "application/json":
+                return "Content-Type application/json olmalı"
+            host = self.headers.get("Host", "")
+            origin = self.headers.get("Origin")
+            if origin is not None and (origin == "null" or origin.strip().lower().split("://", 1)[-1] != host.lower()):
+                return "farklı kaynaktan gelen istek"
+            if token is None and _host_adi(host) not in YEREL_ADLAR:
+                return "yerel olmayan Host başlığı"
+            return None
+
         def do_POST(self) -> None:  # noqa: N802
             if self.path.split("?", 1)[0] != "/api/komut":
                 self._gonder(404, "text/plain; charset=utf-8", b"bulunamadi\n")
                 return
-            uzunluk = int(self.headers.get("Content-Length") or 0)
+            try:
+                uzunluk = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                uzunluk = -1
+            if uzunluk < 0:
+                self._json(400, {"hata": "geçersiz Content-Length"})
+                return
             if uzunluk > 4096:
                 self._json(413, {"hata": "istek çok büyük"})
                 return
+            if (sorun := self._istek_guvenli()) is not None:
+                log.warning("Komut isteği reddedildi (%s): %s", self.client_address[0], sorun)
+                self._json(403, {"hata": sorun})
+                return
             try:
                 istek = json.loads(self.rfile.read(uzunluk) or b"{}")
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, UnicodeDecodeError):
                 self._json(400, {"hata": "geçersiz JSON"})
+                return
+            if not isinstance(istek, dict):
+                self._json(400, {"hata": "geçersiz istek"})
                 return
             if token is not None:
                 verilen = self.headers.get("X-IHA-Token", "")
-                if not hmac.compare_digest(verilen, token):
+                if not hmac.compare_digest(verilen.encode("utf-8", "surrogateescape"), token.encode()):
                     self._json(403, {"hata": "geçersiz anahtar"})
                     return
             elif not self._yerel():
@@ -230,16 +289,29 @@ def isleyici_olustur(
                 self._json(503, {"hata": "Redis bağlı değil"})
                 return
             kaynak = f"web:{self.client_address[0]}"
-            if komut == "stop":
-                komut_mod.acil_stop(r, kaynak)
-            elif komut == "devam":
-                komut_mod.devam(r, kaynak)
-            else:
-                komut_mod.devret(r, kaynak=kaynak)
+            try:
+                if komut == "stop":
+                    komut_mod.acil_stop(r, kaynak)
+                elif komut == "devam":
+                    komut_mod.devam(r, kaynak)
+                else:
+                    komut_mod.devret(r, kaynak=kaynak)
+            except Exception as e:  # noqa: BLE001
+                log.error("Komut gönderilemedi: %s", e)
+                self._json(503, {"hata": "komut Redis'e yazılamadı"})
+                return
+            finally:
+                try:
+                    r.close()
+                except Exception:  # noqa: BLE001
+                    pass
             log.warning("Web üzerinden '%s' komutu gönderildi (%s).", komut, kaynak)
             self._json(200, {"tamam": True, "komut": komut})
 
         def _akis(self) -> None:
+            if yayinlayici.istemci_sayisi >= AZAMI_ISTEMCI:
+                self._gonder(503, "text/plain; charset=utf-8", b"cok fazla baglanti\n")
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-store")

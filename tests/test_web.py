@@ -107,3 +107,57 @@ def test_gomulu_leaflet_ve_harita_ayari(web, monkeypatch):
     monkeypatch.setenv("IHA_HARITA_KATMANI", "kapali")
     d = json.loads(urllib.request.urlopen(url + "/api/durum", timeout=3).read())
     assert d["harita"]["katman"] == ""
+
+
+def ham_komut(url, govde=b'{"komut": "stop"}', **basliklar):
+    import http.client
+    from urllib.parse import urlparse
+
+    u = urlparse(url)
+    c = http.client.HTTPConnection(u.hostname, u.port, timeout=3)
+    c.request("POST", "/api/komut", body=govde, headers=basliklar)
+    y = c.getresponse()
+    kod = y.status
+    y.read()
+    c.close()
+    return kod
+
+
+def test_csrf_korumasi(web, r):
+    url, _ = web()
+    host = url.split("://", 1)[1]
+    # Başka sitenin sayfasından gelebilecek "basit" istek (ön kontrol yok)
+    assert ham_komut(url, **{"Content-Type": "text/plain"}) == 403
+    assert ham_komut(url, **{"Content-Type": "application/json", "Origin": "https://kotu.example"}) == 403
+    assert ham_komut(url, **{"Content-Type": "application/json", "Origin": "null"}) == 403
+    # DNS rebinding: yerel olmayan Host adı
+    assert ham_komut(url, **{"Content-Type": "application/json", "Host": "kotu.example:80"}) == 403
+    assert r.get(cfg.ANAHTAR_SISTEM_DURUMU) is None
+    # Aynı kaynaktan gelen meşru istek
+    assert ham_komut(url, **{"Content-Type": "application/json", "Origin": f"http://{host}"}) == 200
+    assert r.get(cfg.ANAHTAR_SISTEM_DURUMU) == "DURDURULDU"
+
+
+def test_hatali_istekler_cokertmez(web):
+    url, _ = web(token="gizli")
+    j = {"Content-Type": "application/json"}
+    assert ham_komut(url, **j, **{"X-IHA-Token": "yanl\xe9s"}) == 403
+    assert ham_komut(url, govde=b"[1,2]", **j, **{"X-IHA-Token": "gizli"}) == 400
+    assert ham_komut(url, govde=b"\xff\xfe", **j, **{"X-IHA-Token": "gizli"}) == 400
+
+
+def test_guvenlik_basliklari(web):
+    url, _ = web()
+    with urllib.request.urlopen(url + "/", timeout=3) as y:
+        assert "frame-ancestors 'none'" in y.headers["Content-Security-Policy"]
+        assert y.headers["X-Frame-Options"] == "DENY"
+
+
+def test_azami_akis_baglantisi(web, monkeypatch):
+    from iha import web as web_mod
+
+    monkeypatch.setattr(web_mod, "AZAMI_ISTEMCI", 0)
+    url, _ = web()
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(url + "/akis", timeout=3)
+    assert e.value.code == 503
