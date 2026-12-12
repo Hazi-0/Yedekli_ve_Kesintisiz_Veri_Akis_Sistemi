@@ -24,7 +24,7 @@ jobs:
   imaj:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Sürüm etiketi paket sürümüyle aynı mı?
         if: github.event_name != 'workflow_dispatch'
         run: |
@@ -71,7 +71,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: GitHub sürümü oluştur
         env:
           GH_TOKEN: ${{ github.token }}
