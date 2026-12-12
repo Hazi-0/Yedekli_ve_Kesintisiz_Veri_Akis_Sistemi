@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import zlib
 from dataclasses import dataclass, field
+from typing import Any
 
 
 def _env_str(ad: str, varsayilan: str) -> str:
@@ -54,8 +55,15 @@ ANAHTAR_SUNUCU_ONEK = "iha:sunucu:"
 ANAHTAR_SUNUCU_KUMESI = "iha:sunucular"
 ANAHTAR_SISTEM_DURUMU = "iha:sistem_durumu"  # "CALISIYOR" | "DURDURULDU"
 ANAHTAR_LIDER_BILGI = "iha:lider_bilgi"
-# Kümede kullanılan shard sayısı; sunucular yazar, uyumsuzluk varsa uyarır.
+# Eski sürümlerin yazdığı shard sayısı (yalnızca ilk geçişte okunur).
 ANAHTAR_SHARD_SAYISI = "iha:shard_sayisi"
+# Kümenin bölümleme düzeni (hash): nesil, sayi, durum (TAMAM | GECIS),
+# onceki_nesil, onceki_sayi, zaman. Üretici ve sunucular buradan okur.
+ANAHTAR_BOLUMLEME = "iha:bolumleme"
+# Geçiş sırasında boşaltılmış eski shard'lar (set): iha:bolumleme:bosalan:<eski nesil>
+ONEK_BOSALAN = "iha:bolumleme:bosalan:"
+TAMAM = "TAMAM"
+GECIS = "GECIS"
 
 
 # --- Bölümleme (sharding) ---------------------------------------------------
@@ -78,20 +86,75 @@ class ShardAnahtarlari:
     bilgi: str
 
 
-def shard_anahtarlari(no: int, shard_sayisi: int) -> ShardAnahtarlari:
-    if shard_sayisi <= 1:
-        return ShardAnahtarlari(0, STREAM_TELEMETRI, ANAHTAR_LIDER, ANAHTAR_LIDER_DONEMI, ANAHTAR_LIDER_BILGI)
+def shard_anahtarlari(no: int, shard_sayisi: int, nesil: int = 0) -> ShardAnahtarlari:
+    """Shard anahtar adları.
+
+    Nesil 0 (hiç yeniden bölümleme yapılmamış küme) önceki sürümlerle aynı
+    adları kullanır. Her yeniden bölümleme nesli bir artırır ve yeni düzen
+    ``iha:telemetri:n<nesil>:<k>`` gibi ayrı anahtarlara yazılır; böylece eski
+    düzenin stream'leri karışmadan boşaltılabilir.
+    """
+    if nesil > 0:
+        ek = f":n{nesil}:{no}"
+    elif shard_sayisi <= 1:
+        ek = ""
+    else:
+        ek = f":{no}"
     return ShardAnahtarlari(
         no,
-        f"{STREAM_TELEMETRI}:{no}",
-        f"{ANAHTAR_LIDER}:{no}",
-        f"{ANAHTAR_LIDER_DONEMI}:{no}",
-        f"{ANAHTAR_LIDER_BILGI}:{no}",
+        STREAM_TELEMETRI + ek,
+        ANAHTAR_LIDER + ek,
+        ANAHTAR_LIDER_DONEMI + ek,
+        ANAHTAR_LIDER_BILGI + ek,
     )
 
 
-def telemetri_stream(iha_id: str, shard_sayisi: int) -> str:
-    return shard_anahtarlari(shard_no(iha_id, shard_sayisi), shard_sayisi).stream
+def telemetri_stream(iha_id: str, shard_sayisi: int, nesil: int = 0) -> str:
+    return shard_anahtarlari(shard_no(iha_id, shard_sayisi), shard_sayisi, nesil).stream
+
+
+@dataclass(frozen=True)
+class Duzen:
+    """Kümenin bölümleme düzeni."""
+
+    nesil: int = 0
+    sayi: int = 1
+    durum: str = TAMAM
+    onceki_nesil: int = 0
+    onceki_sayi: int = 1
+
+    @property
+    def gecis(self) -> bool:
+        return self.durum == GECIS
+
+
+def _tamsayi(deger: Any, varsayilan: int) -> int:
+    try:
+        return int(deger)
+    except (TypeError, ValueError):
+        return varsayilan
+
+
+def duzen_oku(r: Any, varsayilan_sayi: int = 1) -> Duzen:
+    """Kümenin düzenini okur. Kayıt yoksa eski ``iha:shard_sayisi`` veya varsayılan."""
+    h = r.hgetall(ANAHTAR_BOLUMLEME) or {}
+    if not h or "sayi" not in h:
+        eski = _tamsayi(r.get(ANAHTAR_SHARD_SAYISI), 0)
+        return Duzen(sayi=max(1, eski or varsayilan_sayi))
+    sayi = max(1, _tamsayi(h.get("sayi"), varsayilan_sayi))
+    return Duzen(
+        nesil=_tamsayi(h.get("nesil"), 0),
+        sayi=sayi,
+        durum=h.get("durum") or TAMAM,
+        onceki_nesil=_tamsayi(h.get("onceki_nesil"), 0),
+        onceki_sayi=max(1, _tamsayi(h.get("onceki_sayi"), sayi)),
+    )
+
+
+def duzen_kaydet_yoksa(r: Any, duzen: Duzen) -> None:
+    """Küme düzeni hiç yazılmamışsa yazar (ilk sunucu)."""
+    for alan, deger in (("nesil", duzen.nesil), ("sayi", duzen.sayi), ("durum", duzen.durum)):
+        r.hsetnx(ANAHTAR_BOLUMLEME, alan, deger)
 
 
 @dataclass
@@ -129,9 +192,19 @@ class FailoverAyarlari:
     heartbeat_ttl_s: int = field(default_factory=lambda: _env_int("IHA_HEARTBEAT_TTL_S", 4))
     # Ölen tüketicinin onaylanmamış mesajları bu kadar boşta kaldıysa devralınır.
     sahiplen_min_bosta_ms: int = field(default_factory=lambda: _env_int("IHA_SAHIPLEN_MS", 2000))
+    # İşlenmiş sonuç akışının (iha:islenmis) yaklaşık uzunluk sınırı.
     stream_maxlen: int = field(default_factory=lambda: _env_int("IHA_STREAM_MAXLEN", 10000))
+    # Ham telemetri akışları için acil durum üst sınırı. Normalde akış, sunucular
+    # işleyip onayladıkça kırpılır (XTRIM MINID); bu sınır yalnızca hiç sunucu
+    # çalışmazken Redis belleğini korur. Aşılırsa en eski işlenmemiş paketler düşer.
+    telemetri_ust_sinir: int = field(default_factory=lambda: _env_int("IHA_TELEMETRI_UST_SINIR", 1_000_000))
     # Bölümlemede iki yük dengeleme adımı arasındaki en kısa süre.
     dengeleme_s: float = field(default_factory=lambda: _env_float("IHA_DENGELEME_S", 3.0))
+    # Üreticiler küme düzenini bu aralıkla yeniden okur.
+    duzen_yenile_s: float = field(default_factory=lambda: _env_float("IHA_DUZEN_YENILE_S", 1.0))
+    # Yeniden bölümlemede eski düzenin shard'ı, ancak geçişi gördükten bu kadar
+    # sonra boş sayılabilir (gecikmeli üreticiler için; duzen_yenile_s'in 2 katından büyük olmalı).
+    bolumleme_bekle_s: float = field(default_factory=lambda: _env_float("IHA_BOLUMLEME_BEKLE_S", 3.0))
 
 
 @dataclass

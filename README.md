@@ -1,6 +1,11 @@
 # İHA Telemetrisi için Yedekli ve Kesintisiz Veri Akışı
 
 [![CI](https://github.com/Hazi-0/Yedekli_ve_Kesintisiz_Veri_Akis_Sistemi/actions/workflows/ci.yml/badge.svg)](https://github.com/Hazi-0/Yedekli_ve_Kesintisiz_Veri_Akis_Sistemi/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/Hazi-0/Yedekli_ve_Kesintisiz_Veri_Akis_Sistemi/actions/workflows/codeql.yml/badge.svg)](https://github.com/Hazi-0/Yedekli_ve_Kesintisiz_Veri_Akis_Sistemi/actions/workflows/codeql.yml)
+![Python](https://img.shields.io/badge/python-3.10%20%7C%203.12%20%7C%203.13-blue)
+![Lisans](https://img.shields.io/badge/lisans-MIT-green)
+
+**Türkçe** · [English](README.en.md)
 
 Bir İHA'nın yer istasyonuna gönderdiği telemetri verisini simüle eden, bu veriyi **Redis Streams** üzerinden **aktif/yedek iki sunucuya** taşıyan, aktif sunucu çöktüğünde **otomatik failover** yapan ve gelen veride **çok katmanlı anomali tespiti** yapan bir Python projesi.
 
@@ -15,8 +20,9 @@ Amaç, komuta-kontrol sistemlerinde verinin nasıl kesintisiz akması gerektiği
 - **Simülatör tarafında tampon:** Redis'e ulaşılamazsa paketler yerelde biriktirilir ve bağlantı dönünce sırasıyla gönderilir.
 - **Çok katmanlı anomali tespiti:** sınır kontrolü, değişim hızı, konum sıçraması (haversine), batarya davranışı, kayıp/tekrar/sırası bozuk paket, düşük batarya ve EWMA z-skoru ile istatistiksel tespit.
 - **Arayüz:** sunucuların gerçek rolleri, sistem modu (NORMAL / YEDEKSİZ / DEGRADE / DURDURULDU), canlı grafikler, olay günlüğü, onaylı acil STOP, failover tatbikatı, CSV uçuş kaydı. Hiç sunucu kalmasa bile arayüz ham veriyi kendisi doğrulamaya devam eder.
-- **Web arayüzü:** `python -m iha web` ile tarayıcıdan canlı izleme (Server-Sent Events): sunucu kartları, grafikler, olay günlüğü, anahtarla korunan komut butonları ve **harita üzerinde rota** (OpenStreetMap altlığı, Leaflet gömülü). İnternet yoksa ya da `IHA_HARITA_KATMANI=kapali` verilirse çevrimdışı çizime geçer; kendi karo sunucunuz `IHA_HARITA_KATMANI=https://.../{z}/{x}/{y}.png` ile verilebilir. Ek Python bağımlılığı gerektirmez.
+- **Web arayüzü:** `python -m iha web` ile tarayıcıdan canlı izleme (Server-Sent Events): sunucu kartları, grafikler, olay günlüğü, anahtarla korunan komut butonları (CSRF ve DNS rebinding korumalı) ve **harita üzerinde rota** (OpenStreetMap altlığı, Leaflet gömülü). İnternet yoksa ya da `IHA_HARITA_KATMANI=kapali` verilirse çevrimdışı çizime geçer; kendi karo sunucunuz `IHA_HARITA_KATMANI=https://.../{z}/{x}/{y}.png` ile verilebilir. Ek Python bağımlılığı gerektirmez.
 - **Ağ kaosu testi:** `python -m iha kaos` Redis önüne gecikme ekleyen, bağlantıları rastgele koparan ve ağı periyodik olarak bölen bir vekil koyar. Otomatik test bu koşullar altında her paketin tam olarak bir kez işlendiğini doğrular.
+- **Ölçülmüş performans:** `python -m iha yuk` ile yük testi. 4 vCPU'luk tek makinede tek shard saniyede ~8 bin paket işliyor; 4 shard / 4 sunucu 15 bin paket/s'yi 45 ms p95 gecikmeyle karşılıyor. Aşırı yükte paket kaybolmuyor, yalnızca gecikme artıyor. Ayrıntı: [docs/YUK_TESTI.md](docs/YUK_TESTI.md)
 - **İzleme:** Prometheus + Grafana panosu ve uyarı kuralları (lider yok, iki lider, yedek yok, paket kaybı, sık failover) `docker compose --profile izleme up` ile gelir. Arayüzde İHA rotaları harita benzeri bir sekmede çizilir.
 - **Operasyon:** `/saglik` ve `/metrikler` (Prometheus) uç noktaları, Docker Compose, terminal izleme aracı, uçuş kaydını dışa aktarma ve yeniden oynatma, Redis Sentinel desteği.
 
@@ -92,6 +98,8 @@ Hepsi `python -m iha <komut>` ile de çalışır:
 | `guvenlik --cikti guvenlik [--tls] [--docker]` | Rol başına ACL kullanıcıları, parolalar ve TLS sertifikaları üretir |
 | `kaos --hedef 127.0.0.1:6379 --dinle 127.0.0.1:6380 [--gecikme-ms 20] [--kopar-olasilik 0.05] [--bolunme 30:5]` | Redis önünde ağ arızası enjekte eden vekil |
 | `kayit disa-aktar ucus.csv` / `kayit oynat ucus.csv [--hiz 5]` | İşlenmiş akışı CSV'ye yaz / kaydı yeniden oynat |
+| `bolumle --sayi 8 [--bekle 60]` / `bolumle --durum` | Çalışan kümede shard sayısını değiştirir |
+| `yuk --iha 40 --hiz 6000 --sure 10 [--json]` | Yük testi: işlenme hızı, kayıp/tekrar ve uçtan uca gecikme ([sonuçlar](docs/YUK_TESTI.md)) |
 
 ## Güvenlik (Redis ACL + TLS)
 
@@ -112,7 +120,7 @@ Ortam değişkenleri: `IHA_REDIS_USERNAME`, `IHA_REDIS_PASSWORD`, `IHA_REDIS_TLS
 Varsayılan kurulumda tek lider tüm İHA'ları işler, diğer sunucular yedekte bekler. Filo büyüdüğünde İHA'lar shard'lara bölünebilir:
 
 ```bash
-export IHA_SHARD_SAYISI=4          # simülatör ve tüm sunucularda aynı olmalı
+export IHA_SHARD_SAYISI=4          # yalnızca kümenin ilk kurulumunda kullanılır
 python -m iha sunucu --id sunucu-1 &
 python -m iha sunucu --id sunucu-2 &
 python -m iha sunucu --id sunucu-3 &
@@ -127,6 +135,22 @@ python -m iha izle                  # shard liderlerini gösterir
 - `DEVRET:<sunucu>` komutu o sunucunun tüm shard'larını bırakmasını sağlar; sunucu kısa bir süre yeni shard almaz (boşaltma).
 - `N=1` iken anahtar adları ve davranış önceki sürümle aynıdır.
 
+### Shard sayısını çalışırken değiştirme
+
+```bash
+python -m iha bolumle --sayi 8 --bekle 60   # 4 -> 8 shard, sistemi durdurmadan
+python -m iha bolumle --durum               # mevcut düzen
+```
+
+Shard sayısı Redis'te (`iha:bolumleme`) tutulur ve üreticiler bunu her saniye yeniden okur. Komut verildiğinde:
+
+1. Üreticiler yeni düzenin stream'lerine yazmaya başlar. Yeni düzenin anahtarları ayrıdır (`iha:telemetri:n<nesil>:<k>`).
+2. Sunucular eski düzende kalan paketleri işler, gecikmeli yazmalar için `IHA_BOLUMLEME_BEKLE_S` bekler ve boşalan eski stream'leri siler.
+3. Yeni düzenin shard'ları lider seçer ama eski düzen tamamen boşalana kadar işleme başlamaz. Böylece bir İHA'nın paketleri yine sırasıyla işlenir.
+4. Son eski shard boşalınca durum `TAMAM` olur ve arayüzde `BOLUMLEME` olayı görünür.
+
+Geçiş boyunca paket kaybolmaz ve iki kez işlenmez. Yeni paketler geçiş süresince (birkaç saniye) stream'lerde bekler. Gerçek Redis'le yapılan test, simülatör veri basarken 2'den 3 shard'a geçer ve her İHA'nın her paketinin bir kez ve sırasıyla işlendiğini doğrular. Güvenli kurulumda bu komut `yonetici` kullanıcısıyla çalıştırılır.
+
 ## Yapılandırma
 
 Tüm ayarlar ortam değişkenleriyle değiştirilebilir. Tam liste ve açıklamalar: [.env.example](.env.example). En önemlileri:
@@ -137,7 +161,7 @@ Tüm ayarlar ortam değişkenleriyle değiştirilebilir. Tam liste ve açıklama
 | `IHA_REDIS_SENTINEL` | boş | `host:26379,host2:26379` verilirse Redis de Sentinel ile yedekli olur |
 | `IHA_LIDER_KIRA_MS` | `3000` | Aktif sunucu bu süre sessiz kalırsa yedek devralır |
 | `IHA_HEARTBEAT_S` | `1.0` | Heartbeat / kira yenileme aralığı |
-| `IHA_SHARD_SAYISI` | `1` | İHA'ların bölüneceği shard sayısı (her shard'ın ayrı lideri olur) |
+| `IHA_SHARD_SAYISI` | `1` | Kümenin ilk kurulumundaki shard sayısı; sonra `python -m iha bolumle` ile değişir |
 | `IHA_LOG_JSON` | `0` | `1` ise loglar JSON satırları olarak basılır |
 
 ## Anomali tespiti
@@ -161,9 +185,13 @@ Simülatör 30 pakette bir bilerek anomali enjekte eder. Testler, normal uçuşt
 pip install -r requirements-dev.txt
 pytest            # birim testleri + (redis-server kuruluysa) kill -9 kaos testi
 ruff check .
+mypy              # tip denetimi
+pytest --cov      # kapsam raporu
+pre-commit install  # (isteğe bağlı) her commit'te ruff
+xvfb-run -a pytest tests/test_arayuz_gui.py   # masaüstü arayüzü, sanal ekranda
 ```
 
-CI, her push ve PR'da Python 3.10, 3.12 ve 3.13 üzerinde testleri ve lint'i çalıştırır.
+CI, her push ve PR'da Python 3.10, 3.12 ve 3.13 üzerinde testleri (en az %75 kapsam), lint'i ve tip denetimini çalıştırır. CodeQL kodu güvenlik açıklarına karşı tarar, Dependabot bağımlılıkları güncel tutar. Değişiklikler: [CHANGELOG.md](CHANGELOG.md).
 
 ## Proje yapısı
 
@@ -181,6 +209,9 @@ iha/
   arayuz_model.py    arayüzün GUI'den bağımsız mantığı
   web.py, web_static/  tarayıcı arayüzü (SSE)
   kaos.py            ağ arızası enjekte eden vekil
+  bolumle.py         çalışan kümede shard sayısını değiştirme
+  yuk.py             yük testi
+  metrik.py          Prometheus histogramı
 deploy/              Prometheus, uyarı kuralları, Grafana panosu
 arayuz.py, iha_simulator.py, server.py   geriye dönük uyumlu giriş noktaları
 tests/               pytest testleri

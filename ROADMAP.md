@@ -39,7 +39,18 @@
 - [x] Web arayüzünde harita altlığı (gömülü Leaflet + OSM, çevrimdışı çizime geri dönüş)
 - [x] Yatay ölçekleme: İHA'ların shard'lara bölünmesi, shard başına lider, otomatik yük dengeleme
 
+## Tamamlananlar (v2.3)
+
+- [x] Shard sayısını çalışırken değiştirme (`iha bolumle`): kayıpsız, tekrarsız, İHA başına sıra korunarak
+
+## Tamamlananlar (v2.4)
+
+- [x] Tip denetimi (mypy) CI'da
+- [x] Uçtan uca gecikme: sonuçta `gecikme_s`, Prometheus histogramı, Grafana paneli, `YuksekGecikme` uyarısı
+- [x] Yük testi aracı (`iha yuk`) ve ölçüm raporu
+- [x] Aşırı yükte veri kaybı düzeltildi: ham telemetri yalnızca onaylanan kısım kadar kırpılıyor
+- [x] Grafana: shard dağılımı ve bölümleme durumu panelleri
+
 ## Sıradakiler
 
-- [ ] Shard sayısını çalışırken değiştirme (yeniden bölümleme)
 - [ ] Masaüstü arayüzde harita altlığı: `tkintermapview` denendi, karo yükleyici iş parçacıkları customtkinter ile birlikte çökmeye (segfault) yol açtığı için eklenmedi; harita web arayüzünde

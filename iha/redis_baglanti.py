@@ -24,7 +24,7 @@ def redis_olustur(ayar: RedisAyarlari | None = None) -> Any:
     from redis.retry import Retry
 
     ayar = ayar or RedisAyarlari()
-    ortak = dict(
+    ortak: dict[str, Any] = dict(
         # Kısa, sınırlı yeniden deneme: kalıcı hatalarda (yanlış parola, ACL)
         # redis-py'nin uzun varsayılan denemeleri yerine hemen hata dönülür;
         # yeniden bağlanmayı bileşenlerin kendi döngüleri yönetir.

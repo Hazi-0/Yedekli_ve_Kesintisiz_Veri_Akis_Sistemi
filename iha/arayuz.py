@@ -58,6 +58,7 @@ OLAY_RENK = {
     "YEDEK": "#64B5F6",
     "LIDER": "#34C759",
     "DENGELEME": "#64B5F6",
+    "BOLUMLEME": "#BF5AF2",
 }
 
 
@@ -173,13 +174,32 @@ class SunucuKarti(ctk.CTkFrame):
             self.detay.configure(text="Heartbeat yok")
 
 
+def lider_metni(kume: dict[str, Any]) -> str:
+    """Üst çubuktaki lider bilgisi; bölümlemeli kümede shard liderleri."""
+    if (kume.get("shard_sayisi") or 1) > 1:
+        liderler = "  ".join(f"{k}:{v or 'YOK'}" for k, v in sorted((kume.get("shard_liderleri") or {}).items()))
+        metin = f"Shard liderleri: {liderler}"
+    else:
+        metin = f"Lider: {kume.get('lider') or 'YOK'}"
+    b = kume.get("bolumleme") or {}
+    if b.get("durum") == "GECIS":
+        metin += f"  (yeniden bölümleme: {b.get('onceki_sayi')} → {kume.get('shard_sayisi')})"
+    return metin
+
+
 class Uygulama(ctk.CTk):
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        ayarlar: cfg.Ayarlar | None = None,
+        redis_fabrika: Any = None,
+        dinleyici_baslat: bool = True,
+    ) -> None:
         super().__init__()
         self.title("İHA Komuta Kontrol ve Haberleşme Sistemi")
         self.geometry("1180x760")
         self.minsize(1000, 640)
-        self.ayarlar = cfg.Ayarlar()
+        self.ayarlar = ayarlar or cfg.Ayarlar()
+        self._fabrika = redis_fabrika
         self.model = ArayuzModeli()
         self.kuyruk: queue.Queue = queue.Queue()
         self.kaydedici: CsvKaydedici | None = None
@@ -187,8 +207,9 @@ class Uygulama(ctk.CTk):
         self.kartlar: dict[str, SunucuKarti] = {}
         self._gosterilen_olay = 0
         self._arayuzu_kur()
-        self.dinleyici = RedisDinleyici(self.kuyruk, self.ayarlar)
-        self.dinleyici.start()
+        self.dinleyici = RedisDinleyici(self.kuyruk, self.ayarlar, redis_fabrika)
+        if dinleyici_baslat:
+            self.dinleyici.start()
         self.after(UI_POLL_MS, self._dongu)
         self.protocol("WM_DELETE_WINDOW", self._kapat)
 
@@ -326,7 +347,7 @@ class Uygulama(ctk.CTk):
         m = self.model
         mod = m.mod(simdi)
         self.lbl_mod.configure(text=mod, fg_color=RENK_MOD.get(mod, "#444"))
-        self.lbl_lider.configure(text=f"Lider: {m.kume.get('lider') or 'YOK'}")
+        self.lbl_lider.configure(text=lider_metni(m.kume))
         ihalar = m.iha_listesi()
         if ihalar != self._iha_listesi:
             self._iha_listesi = ihalar
@@ -345,7 +366,8 @@ class Uygulama(ctk.CTk):
                 pass
         yas = m.veri_yasi(simdi)
         yas_metin = "veri bekleniyor" if yas is None else f"{yas:.1f} s önce"
-        self.lbl_kaynak.configure(text=f"İşleyen: {m.isleyen or '-'}   •   Son veri: {yas_metin}")
+        gecikme = "" if m.gecikme_s is None else f"   •   Gecikme: {m.gecikme_s * 1000:.0f} ms"
+        self.lbl_kaynak.configure(text=f"İşleyen: {m.isleyen or '-'}   •   Son veri: {yas_metin}{gecikme}")
         if self.uyari_until < simdi:
             self.lbl_uyari.configure(text="")
 
@@ -356,14 +378,14 @@ class Uygulama(ctk.CTk):
         self._kartlari_guncelle()
         self._gunlugu_guncelle()
 
-        k = m.kume
+        kume = m.kume
         kayit = f"\nKayıt: {self.kaydedici.satir} satır" if self.kaydedici else ""
         self.lbl_istat.configure(
             text=(
                 f"İzlenen İHA: {len(m.ihalar)}   Seçili: {m.secili_iha or '-'}\n"
                 f"Alınan paket: {m.paket}\nAnomalili: {m.anomali}  (kritik {m.kritik})\n"
-                f"Son seq (sunucu): {k.get('son_seq')}\nOnay bekleyen: {k.get('bekleyen', 0)}"
-                f"   Okunmamış: {k.get('okunmamis')}{kayit}"
+                f"Son seq (sunucu): {kume.get('son_seq')}\nOnay bekleyen: {kume.get('bekleyen', 0)}"
+                f"   Okunmamış: {kume.get('okunmamis')}{kayit}"
             )
         )
         self.lbl_durum.configure(text=f"Redis: {m.baglanti_mesaji}")
@@ -399,7 +421,7 @@ class Uygulama(ctk.CTk):
 
     # --- komutlar -------------------------------------------------------------
     def _redis(self) -> Any:
-        r = redis_baglan(self.ayarlar.redis)
+        r = redis_baglan(self.ayarlar.redis, self._fabrika)
         if r is None:
             self.lbl_durum.configure(text="Redis bağlı değil; komut gönderilemedi.")
         return r

@@ -29,6 +29,7 @@ from . import config as cfg
 from . import telemetri as tm
 from .anomali import KRITIK, CokluDedektor
 from .loglama import loglama_kur
+from .metrik import Histogram
 from .redis_baglanti import redis_baglan_bekle
 
 log = logging.getLogger("iha.sunucu")
@@ -57,6 +58,35 @@ TEKRAR_PENCERESI = 20000  # oturum başına hatırlanan son seq sayısı
 TEKRAR_TTL_S = 24 * 3600
 
 
+# Bundan eski paketler (ör. kayıttan tekrar oynatılan uçuş) gecikme ölçümüne katılmaz.
+GECIKME_UST_SINIR_S = 3600.0
+
+
+def _gecikme(veri: Any, simdi: float) -> float | None:
+    """Paketin üretilmesinden (``ts``) işlenmesine kadar geçen süre."""
+    if not isinstance(veri, dict):
+        return None
+    try:
+        gecikme = simdi - float(veri["ts"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if gecikme > GECIKME_UST_SINIR_S:
+        return None
+    return max(0.0, gecikme)  # saat farkı nedeniyle negatif çıkabilir
+
+
+def _akis_yok(e: Exception) -> bool:
+    """Stream veya tüketici grubu silinmiş mi (ör. boşaltılan eski düzen shard'ı)?"""
+    metin = str(e).lower()
+    return "nogroup" in metin or "no such key" in metin or "requires the key to exist" in metin
+
+
+def _kimlik_sirasi(stream_id: str | bytes) -> tuple[int, int]:
+    metin = stream_id.decode() if isinstance(stream_id, bytes) else str(stream_id)
+    ms, _, sira = metin.partition("-")
+    return int(ms), int(sira or 0)
+
+
 def _kimlik(veri: Any) -> tuple[str, int] | None:
     """Tekrar ayıklama için (anahtar, seq). Oturum bilgisi yoksa None (ayıklanmaz)."""
     if not isinstance(veri, dict) or not veri.get("oturum"):
@@ -76,32 +106,50 @@ class Shard:
     shard'ları alacağına ve bırakacağına karar verir.
     """
 
-    def __init__(self, sunucu: Sunucu, no: int, shard_sayisi: int) -> None:
+    def __init__(self, sunucu: Sunucu, no: int, shard_sayisi: int, nesil: int = 0, eski: bool = False) -> None:
         self.s = sunucu
         self.no = no
-        self.a = cfg.shard_anahtarlari(no, shard_sayisi)
-        self.coklu = shard_sayisi > 1
+        self.sayi = shard_sayisi
+        self.nesil = nesil
+        # Yeniden bölümlemede boşaltılan önceki düzenin shard'ı mı?
+        self.eski = eski
+        self.a = cfg.shard_anahtarlari(no, shard_sayisi, nesil)
+        self.coklu = shard_sayisi > 1 or nesil > 0
         self.rol = YEDEK
         self.donem = 0
         self.dedektor = CokluDedektor()
         self.devret_bekle_kadar = 0.0
         self.son_sahiplenme = 0.0
         self.lidersiz_ilk = 0.0  # lidersiz görüldüğü ilk an (0 = lideri var)
+        self.son_kirpma = 0.0
 
     @property
     def etiket(self) -> str:
-        return f" [shard {self.no}]" if self.coklu else ""
+        if not self.coklu:
+            return ""
+        return f" [eski shard {self.no}/n{self.nesil}]" if self.eski else f" [shard {self.no}]"
+
+    @property
+    def isleyebilir(self) -> bool:
+        """Geçiş sürerken yeni düzenin shard'ları, eski düzen boşalana kadar bekler.
+
+        Böylece bir İHA'nın eski stream'de kalan paketleri yeni stream'dekilerden
+        önce işlenir ve sıra bozulmaz.
+        """
+        return self.eski or not self.s.duzen.gecis
 
     @property
     def r(self) -> Any:
         return self.s.r
 
     def grup_olustur(self) -> None:
+        # Eski düzenin stream'i yoksa zaten boşaltılıp silinmiştir; yeniden yaratılmaz.
         try:
-            self.r.xgroup_create(self.a.stream, cfg.TUKETICI_GRUBU, id="0", mkstream=True)
+            self.r.xgroup_create(self.a.stream, cfg.TUKETICI_GRUBU, id="0", mkstream=not self.eski)
         except Exception as e:  # noqa: BLE001
-            if "BUSYGROUP" not in str(e):
-                raise
+            if "BUSYGROUP" in str(e) or (self.eski and _akis_yok(e)):
+                return
+            raise
 
     # --- lider seçimi --------------------------------------------------------
     def kira_yenile(self) -> None:
@@ -169,7 +217,7 @@ class Shard:
     def _durumu_geri_yukle(self) -> None:
         """Önceki liderin kaldığı yeri okuyarak dedektörü 'sıcak' başlatır."""
         self.dedektor.sifirla()
-        n = self.s.ayarlar.shard_sayisi
+        n = self.sayi
         try:
             gorulen: set[str] = set()
             for _, alanlar in self.r.xrevrange(cfg.STREAM_ISLENMIS, count=500):
@@ -223,10 +271,39 @@ class Shard:
         self.dusur(neden)
 
     # --- işleme --------------------------------------------------------------
+    def kirp(self) -> int:
+        """İşlenip onaylanmış girdileri stream'den siler (XTRIM MINID).
+
+        Sınır, tüketici grubunun son teslim ettiği kimlik ile en eski
+        onaylanmamış kimliğin küçüğüdür; okunmamış veya onay bekleyen hiçbir
+        paket silinmez. Böylece işleme geride kalsa bile (geri basınç) veri
+        kaybolmaz, stream yalnızca işlenmiş kısım kadar kısalır.
+        """
+        self.son_kirpma = time.monotonic()
+        son_teslim = None
+        try:
+            gruplar = self.r.xinfo_groups(self.a.stream)
+        except Exception as e:  # noqa: BLE001
+            if _akis_yok(e):
+                return 0
+            raise
+        for g in gruplar:
+            if g.get("name") == cfg.TUKETICI_GRUBU:
+                son_teslim = g.get("last-delivered-id")
+        if not son_teslim or son_teslim in ("0-0", b"0-0"):
+            return 0
+        bekleyen = self.r.xpending(self.a.stream, cfg.TUKETICI_GRUBU)
+        sinir = bekleyen.get("min") if bekleyen.get("pending") else None
+        if not sinir or _kimlik_sirasi(sinir) > _kimlik_sirasi(son_teslim):
+            sinir = son_teslim
+        return int(self.r.xtrim(self.a.stream, minid=sinir, approximate=True) or 0)
+
     def sahipsizleri_al(self) -> None:
         """Ölen tüketicilerin onaylamadığı paketleri devralır ve işler."""
         s = self.s
         self.son_sahiplenme = time.monotonic()
+        if not self.isleyebilir:
+            return
         baslangic = "0-0"
         min_bosta = s.ayarlar.failover.sahiplen_min_bosta_ms
         toplam = 0
@@ -331,6 +408,9 @@ class Shard:
             s.reddedilen_yazma += 1
             return False
         s.islenen += sum(1 for _, c, _ in yazilacak if c is not None)
+        for _, c, _ in yazilacak:
+            if c is not None and "gecikme_s" in c:
+                s.gecikme.gozlem(c["gecikme_s"])
         s.anomali_sayisi += anomalili
         if tekrar:
             s.atlanan_tekrar += tekrar
@@ -362,6 +442,7 @@ class Shard:
                 yeni.setdefault(k[0], []).append(k[1])
             bulgular = self.dedektor.kontrol(veri)
             anomalili += bool(bulgular)
+            simdi = time.time()
             cikti = {
                 "veri": veri if isinstance(veri, dict) else {"ham": str(ham)},
                 "iha_id": tm.iha_kimligi(veri),
@@ -372,9 +453,12 @@ class Shard:
                 "sunucu": self.s.id,
                 "donem": self.donem,
                 "shard": self.no,
-                "islenme_zamani": time.time(),
+                "islenme_zamani": simdi,
                 "stream_id": mesaj_id,
             }
+            gecikme = _gecikme(veri, simdi)
+            if gecikme is not None:
+                cikti["gecikme_s"] = round(gecikme, 4)
             yazilacak.append((mesaj_id, cikti, json.dumps(cikti, ensure_ascii=False)))
             if bulgular:
                 log.info(
@@ -407,9 +491,13 @@ class Sunucu:
         self._fabrika = redis_fabrika
         self.r: Any | None = None
         self.bitir = threading.Event()
-        n = self.ayarlar.shard_sayisi
-        self.shardlar = [Shard(self, k, n) for k in range(n)]
-        self._akis: dict[str, Shard] = {sh.a.stream: sh for sh in self.shardlar}
+        self.duzen = cfg.Duzen(sayi=self.ayarlar.shard_sayisi)
+        self.shardlar = [Shard(self, k, self.duzen.sayi) for k in range(self.duzen.sayi)]
+        # Yeniden bölümleme sürerken boşaltılan önceki düzenin shard'ları
+        self.eski: list[Shard] = []
+        self._eski_nesli = -1  # eski shard listesinin kurulduğu geçiş nesli
+        self._gecis_goruldu = 0.0
+        self.bolumleme_sayisi = 0
         self._son_heartbeat = 0.0
         self._son_dengeleme = 0.0
         self._bosaltma_kadar = 0.0  # DEVRET sonrası yeni shard almama süresi
@@ -424,6 +512,8 @@ class Sunucu:
         self.atlanan_tekrar = 0
         self.dengeleme_sayisi = 0
         self.dengeleme_ile_alinan = 0
+        # Paketin üretilmesinden sonucun yazılmasına kadar geçen süre
+        self.gecikme = Histogram()
         self.redis_bagli = False
 
     # --- tek shard'lı kullanım ve testler için kısayollar ---------------------
@@ -432,8 +522,16 @@ class Sunucu:
         return [sh for sh in self.shardlar if sh.rol == AKTIF]
 
     @property
+    def tum_lider(self) -> list[Shard]:
+        return [sh for sh in self.shardlar + self.eski if sh.rol == AKTIF]
+
+    @property
+    def _akis(self) -> dict[str, Shard]:
+        return {sh.a.stream: sh for sh in self.shardlar + self.eski}
+
+    @property
     def rol(self) -> str:
-        return AKTIF if self.lider_shardlar else YEDEK
+        return AKTIF if self.tum_lider else YEDEK
 
     @property
     def donem(self) -> int:
@@ -451,8 +549,136 @@ class Sunucu:
         return self.shardlar[0].isle(mesajlar)
 
     def _sahipsizleri_al(self) -> None:
-        for sh in self.lider_shardlar:
+        for sh in self.tum_lider:
             sh.sahipsizleri_al()
+
+    # --- yeniden bölümleme -----------------------------------------------------
+    def _duzen_uygula(self, yeni: cfg.Duzen) -> None:
+        """Kümenin bölümleme düzenini uygular (bağlanınca ve her heartbeat'te).
+
+        Geçiş (GECIS) sırasında önceki düzenin shard'ları ``eski`` listesinde
+        tutulur: liderleri onları boşaltır, yeni düzenin shard'ları ise eski
+        düzen tamamen boşalana kadar işleme yapmaz.
+        """
+        assert self.r is not None
+        onceki = self.duzen
+        if (yeni.nesil, yeni.sayi) != (onceki.nesil, onceki.sayi):
+            devam = yeni.gecis and (yeni.onceki_nesil, yeni.onceki_sayi) == (onceki.nesil, onceki.sayi)
+            if devam:
+                for sh in self.shardlar:
+                    sh.eski = True
+                self.eski = self.shardlar
+                self._eski_nesli = yeni.nesil
+                self._gecis_goruldu = time.monotonic()
+            else:
+                for sh in self.shardlar + self.eski:
+                    sh.birak("Bölümleme düzeni değişti", bekle_s=0)
+                self.eski = []
+            self.shardlar = [Shard(self, k, yeni.sayi, yeni.nesil) for k in range(yeni.sayi)]
+            for sh in self.shardlar:
+                sh.grup_olustur()
+            log.warning(
+                "%s yeni bölümleme düzenine geçti: %d shard (nesil %d)%s.",
+                self.id,
+                yeni.sayi,
+                yeni.nesil,
+                ", eski düzen boşaltılıyor" if yeni.gecis else "",
+            )
+        self.duzen = yeni
+        if yeni.gecis:
+            if self._eski_nesli != yeni.nesil:
+                self.eski = [
+                    Shard(self, k, yeni.onceki_sayi, yeni.onceki_nesil, eski=True) for k in range(yeni.onceki_sayi)
+                ]
+                for sh in self.eski:
+                    sh.grup_olustur()
+                self._eski_nesli = yeni.nesil
+                self._gecis_goruldu = time.monotonic()
+            bosalan = {int(x) for x in self.r.smembers(cfg.ONEK_BOSALAN + str(yeni.onceki_nesil)) or []}
+            for sh in [x for x in self.eski if x.no in bosalan]:
+                sh.birak("Eski düzen shard'ı boşaltıldı", bekle_s=0)
+                self.eski.remove(sh)
+            if len(bosalan) >= yeni.onceki_sayi:
+                # Tüm eski shard'lar boşalmış ama geçişi bitiren sunucu (ör. bağlantısı
+                # koptuğu için) TAMAM yazamamış olabilir: herhangi bir sunucu bitirir.
+                self._gecisi_bitir()
+        elif self.eski or onceki.gecis:
+            for sh in self.eski:
+                sh.birak("Yeniden bölümleme tamamlandı", bekle_s=0)
+            self.eski = []
+            # Eski düzen boşaldı: yeni shard'lar işleme başlamadan önce
+            # dedektörleri son işlenen paketlerden yeniden yükler.
+            for sh in self.lider_shardlar:
+                sh._durumu_geri_yukle()
+                sh.son_sahiplenme = 0.0
+
+    def _eski_bosalt(self, sh: Shard) -> None:
+        """Lideri olduğumuz eski düzen shard'ını boşaltır; boşaldıysa bildirir."""
+        assert self.r is not None
+        try:
+            cevap = self.r.xreadgroup(cfg.TUKETICI_GRUBU, self.id, {sh.a.stream: ">"}, count=500)
+        except Exception as e:  # noqa: BLE001
+            if not _akis_yok(e):
+                raise
+            # Stream yok: başka bir sunucu boşaltıp silmiş ya da shard'a hiç veri
+            # gelmemiş. İşlenecek bir şey kalmadığı için (gecikmeli yazma süresi
+            # dolunca) boşalmış sayılır.
+            if time.monotonic() - self._gecis_goruldu >= self.ayarlar.failover.bolumleme_bekle_s:
+                self._bosaldi_isaretle(sh, sil=False)
+            return
+        mesajlar = cevap[0][1] if cevap else []
+        if mesajlar:
+            sh.isle(mesajlar)
+            return
+        if sh.rol != AKTIF or time.monotonic() - self._gecis_goruldu < self.ayarlar.failover.bolumleme_bekle_s:
+            return
+        if int(self.r.xpending(sh.a.stream, cfg.TUKETICI_GRUBU).get("pending", 0)) > 0:
+            sh.sahipsizleri_al()
+            return
+        self._bosaldi_isaretle(sh, sil=True)
+
+    def _bosaldi_isaretle(self, sh: Shard, sil: bool) -> None:
+        assert self.r is not None
+        d = self.duzen
+        anahtar = cfg.ONEK_BOSALAN + str(d.onceki_nesil)
+        pipe = self.r.pipeline(transaction=False)
+        pipe.sadd(anahtar, sh.no)
+        pipe.expire(anahtar, TEKRAR_TTL_S)
+        pipe.scard(anahtar)
+        biten = pipe.execute()[-1]
+        if sil:
+            # Boşalan eski stream'in içinde işlenmemiş veri yok; yer kaplamasın.
+            # Kilit hâlâ bizdeyken silinir, sonra liderlik bırakılır.
+            self.r.delete(sh.a.stream)
+        sh.birak("Eski düzen shard'ı boşaltıldı", bekle_s=0)
+        if sh in self.eski:
+            self.eski.remove(sh)
+        log.info("%s boşaltıldı (%d/%d).", sh.etiket.strip(), biten, d.onceki_sayi)
+        if biten >= d.onceki_sayi:
+            self._gecisi_bitir()
+
+    def _gecisi_bitir(self) -> None:
+        assert self.r is not None
+        d = self.duzen
+        try:
+            with self.r.pipeline() as pipe:
+                pipe.watch(cfg.ANAHTAR_BOLUMLEME)
+                guncel = cfg.duzen_oku(pipe, d.sayi)
+                if guncel.nesil != d.nesil or not guncel.gecis:
+                    pipe.unwatch()
+                    return
+                pipe.multi()
+                pipe.hset(cfg.ANAHTAR_BOLUMLEME, mapping={"durum": cfg.TAMAM, "bitis": time.time()})
+                pipe.execute()
+        except Exception as e:  # noqa: BLE001
+            if type(e).__name__ != "WatchError":
+                raise
+            return
+        self.bolumleme_sayisi += 1
+        mesaj = f"Yeniden bölümleme tamamlandı: {d.onceki_sayi} -> {d.sayi} shard (nesil {d.nesil})"
+        log.warning(mesaj)
+        olay_yayinla(self.r, "BOLUMLEME", self.id, mesaj, nesil=d.nesil, sayi=d.sayi, onceki_sayi=d.onceki_sayi)
+        self._duzen_uygula(cfg.duzen_oku(self.r, d.sayi))
 
     # --- bağlantı ------------------------------------------------------------
     def _baglan(self) -> bool:
@@ -462,19 +688,19 @@ class Sunucu:
         if self.r is None:
             return False
         self.redis_bagli = True
-        for sh in self.shardlar:
+        for sh in self.shardlar + self.eski:
             sh.grup_olustur()
-        n = self.ayarlar.shard_sayisi
-        if not self.r.set(cfg.ANAHTAR_SHARD_SAYISI, n, nx=True):
-            kayitli = self.r.get(cfg.ANAHTAR_SHARD_SAYISI)
-            if str(kayitli) != str(n):
-                log.error(
-                    "Shard sayısı uyuşmuyor: bu sunucu %d, kümede kayıtlı %s. "
-                    "Tüm sunucu ve üreticilerde IHA_SHARD_SAYISI aynı olmalı.",
-                    n,
-                    kayitli,
-                )
-                self.r.set(cfg.ANAHTAR_SHARD_SAYISI, n)
+        # Küme düzeni Redis'te tutulur; IHA_SHARD_SAYISI yalnızca ilk kurulumda kullanılır.
+        cfg.duzen_kaydet_yoksa(self.r, cfg.duzen_oku(self.r, self.ayarlar.shard_sayisi))
+        duzen = cfg.duzen_oku(self.r, self.ayarlar.shard_sayisi)
+        if duzen.sayi != self.ayarlar.shard_sayisi:
+            log.warning(
+                "Kümede %d shard kayıtlı (IHA_SHARD_SAYISI=%d yok sayıldı). "
+                "Değiştirmek için: python -m iha bolumle --sayi N",
+                duzen.sayi,
+                self.ayarlar.shard_sayisi,
+            )
+        self._duzen_uygula(duzen)
         self._komut_ps = self.r.pubsub(ignore_subscribe_messages=True)
         self._komut_ps.subscribe(cfg.KANAL_KOMUT)
         return True
@@ -483,7 +709,7 @@ class Sunucu:
         log.warning("Redis bağlantısı koptu: %s", e)
         if self.lider_shardlar:
             log.warning("Liderlik bırakıldı (Redis erişilemez).")
-        for sh in self.shardlar:
+        for sh in self.shardlar + self.eski:
             sh.rol = YEDEK
             sh.dedektor.sifirla()
         self.redis_bagli = False
@@ -509,6 +735,8 @@ class Sunucu:
                 "rol": self.rol,
                 "donem": self.donem,
                 "shardlar": ",".join(str(sh.no) for sh in self.lider_shardlar),
+                "eski_shardlar": ",".join(str(sh.no) for sh in self.eski if sh.rol == AKTIF),
+                "nesil": self.duzen.nesil,
                 "bosaltma": int(self.bosaltmada),
                 "islenen": self.islenen,
                 "anomali": self.anomali_sayisi,
@@ -548,8 +776,12 @@ class Sunucu:
 
     def liderlik_dene(self) -> None:
         assert self.r is not None
-        for sh in self.lider_shardlar:
+        self._duzen_uygula(cfg.duzen_oku(self.r, self.duzen.sayi))
+        for sh in self.tum_lider:
             sh.kira_yenile()
+        # Eski düzen shard'ları kotasız alınır: amaç yalnızca hızla boşaltmak.
+        for sh in self.eski:
+            sh.almayi_dene()
         n = len(self.shardlar)
         if n == 1:
             # Klasik aktif/yedek: kotaya gerek yok.
@@ -592,7 +824,7 @@ class Sunucu:
 
     def liderligi_birak(self, neden: str, bekle_s: float | None = None) -> None:
         """Tüm shard'ların liderliğini gönüllü bırakır (kapanış veya devretme)."""
-        for sh in self.lider_shardlar:
+        for sh in self.tum_lider:
             sh.birak(neden, bekle_s)
 
     # --- komutlar ve ana döngü -------------------------------------------------
@@ -621,17 +853,28 @@ class Sunucu:
 
     def adim(self) -> None:
         """Ana döngünün bir turu (testlerde doğrudan çağrılabilir)."""
-        if not self._baglan():
+        try:
+            if not self._baglan():
+                return
+        except Exception as e:  # noqa: BLE001
+            # Bağlantı kurulduktan hemen sonraki hazırlık adımları (grup oluşturma,
+            # düzen okuma) da ağ hatası alabilir; süreç çökmemeli, yeniden denemeli.
+            self._baglanti_koptu(e)
+            self.bitir.wait(0.5)
             return
         try:
             self._komutlari_oku()
             if time.monotonic() - self._son_heartbeat >= self.ayarlar.failover.heartbeat_s or self.rol == AKTIF:
                 self.liderlik_dene()
                 self.heartbeat()
-            for sh in self.lider_shardlar:
+            for sh in self.tum_lider:
                 if time.monotonic() - sh.son_sahiplenme > 5.0:
                     sh.sahipsizleri_al()
-            liderler = self.lider_shardlar
+                if sh.isleyebilir and time.monotonic() - sh.son_kirpma > 1.0:
+                    sh.kirp()
+            for sh in [x for x in self.eski if x.rol == AKTIF]:
+                self._eski_bosalt(sh)
+            liderler = [sh for sh in self.lider_shardlar if sh.isleyebilir]
             if liderler and self.r is not None:
                 blok_ms = max(50, int(self.ayarlar.failover.heartbeat_s * 1000 / 2))
                 cevap = self.r.xreadgroup(
@@ -653,7 +896,7 @@ class Sunucu:
             self.id,
             self.ayarlar.failover.lider_kira_ms,
             self.ayarlar.failover.heartbeat_s,
-            self.ayarlar.shard_sayisi,
+            self.duzen.sayi,
         )
         while not self.bitir.is_set():
             self.adim()
@@ -681,6 +924,8 @@ class Sunucu:
             "donem": self.donem,
             "shard_sayisi": len(self.shardlar),
             "lider_shardlar": [sh.no for sh in self.lider_shardlar],
+            "bolumleme": {"nesil": self.duzen.nesil, "durum": self.duzen.durum},
+            "eski_shardlar": [sh.no for sh in self.eski if sh.rol == AKTIF],
             "redis_bagli": self.redis_bagli,
             "calisma_suresi_s": round(time.time() - self.baslangic, 1),
             "islenen": self.islenen,
@@ -689,6 +934,8 @@ class Sunucu:
             "reddedilen_yazma": self.reddedilen_yazma,
             "atlanan_tekrar": self.atlanan_tekrar,
             "dengeleme": self.dengeleme_sayisi,
+            "gecikme_p50_s": self.gecikme.yuzdelik(0.5),
+            "gecikme_p95_s": self.gecikme.yuzdelik(0.95),
             **{f"dedektor_{k}": v for k, v in dedektor_ist.items()},
         }
 
@@ -707,6 +954,12 @@ class Sunucu:
             "# HELP iha_shard_lider Sunucu bu shard'ın lideri ise 1",
             "# TYPE iha_shard_lider gauge",
             *(f'iha_shard_lider{{{etiket},shard="{sh.no}"}} {int(sh.rol == AKTIF)}' for sh in self.shardlar),
+            "# HELP iha_bolumleme_nesli Kümenin bölümleme nesli",
+            "# TYPE iha_bolumleme_nesli gauge",
+            f"iha_bolumleme_nesli{{{etiket}}} {self.duzen.nesil}",
+            "# HELP iha_bolumleme_gecis Yeniden bölümleme sürüyorsa 1",
+            "# TYPE iha_bolumleme_gecis gauge",
+            f"iha_bolumleme_gecis{{{etiket}}} {int(self.duzen.gecis)}",
             "# TYPE iha_redis_bagli gauge",
             f"iha_redis_bagli{{{etiket}}} {1 if self.redis_bagli else 0}",
             "# TYPE iha_islenen_paket_toplam counter",
@@ -726,6 +979,11 @@ class Sunucu:
             f"iha_izlenen_iha{{{etiket}}} {sum(len(sh.dedektor.dedektorler) for sh in self.shardlar)}",
             "# TYPE iha_sahiplenilen_paket_toplam counter",
             f"iha_sahiplenilen_paket_toplam{{{etiket}}} {self.sahiplenilen}",
+            *self.gecikme.satirlar(
+                "iha_uctan_uca_gecikme_saniye",
+                etiket,
+                "Telemetrinin üretilmesinden işlenip yazılmasına kadar geçen süre",
+            ),
             "# TYPE iha_dengeleme_toplam counter",
             f"iha_dengeleme_toplam{{{etiket}}} {self.dengeleme_sayisi}",
             "# TYPE iha_dengeleme_ile_alinan_toplam counter",

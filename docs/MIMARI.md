@@ -17,6 +17,7 @@
 
 - Bir paket ancak işlendikten sonra onaylanır. Aktif sunucu okuduğu ama onaylamadığı paketlerle ölürse, bu paketler tüketici grubunun bekleyen (PEL) listesinde kalır.
 - Yeni lider göreve başlar başlamaz `XAUTOCLAIM` ile belirli süredir boşta olan bekleyen paketleri sahiplenir ve işler, ardından kaldığı yerden yeni paketleri okur. Ayrıca liderken her 5 saniyede bir sahipsiz paket kontrolü yapar.
+- Ham telemetri stream'i yalnızca işlenip onaylanan kısım kadar kırpılır (`XTRIM MINID`). İşleme geride kalsa bile okunmamış paket silinmez; stream bir tampon gibi büyür ve sunucular yetişince erir. Üreticinin `MAXLEN` sınırı (`IHA_TELEMETRI_UST_SINIR`) yalnızca hiç sunucu yokken belleği korumak içindir.
 - Yeni lider dedektörünü `iha:islenmis` Stream'indeki son kayıtla başlatır. Bu sayede devralmadan sonra sahte "kayıp paket" alarmı oluşmaz, gerçek boşluklar ise yakalanır.
 - Simülatör Redis'e ulaşamazsa paketleri yerelde (varsayılan 3600 paket) tamponlar ve bağlantı dönünce aynı sırayla gönderir.
 
@@ -49,9 +50,22 @@ Tek lider tüm İHA'ları işlediğinde diğer sunucular boşta bekler ve kapasi
 - **Dengeleme:** Bir sunucu en az yüklü canlı sunucudan 2 veya daha fazla shard tutuyorsa `IHA_DENGELEME_S` aralıklarla birini bırakır ve bir süre geri almaz; kotası boş olan sunucu onu alır. Bırakma düzgün yapıldığından (`DEL` + bekleme) devir kira süresini beklemez.
 - **Erişilebilirlik önce:** Kira süresi + 2 heartbeat boyunca lidersiz kalan bir shard'ı kotası dolu olan sunucu da alır. Böylece dengeleme kararları hatalı olsa bile hiçbir shard sahipsiz kalmaz.
 - **Boşaltma:** `DEVRET:<id>` alan sunucu tüm shard'larını bırakır ve kısa bir süre (dengeleme aralığının 10 katı) yeni shard almaz; heartbeat'inde `bosaltma=1` yayınlar ve dengelemede hedef sayılmaz.
-- **Uyumluluk:** `N=1` iken anahtarlar (`iha:telemetri`, `iha:lider` ...) ve davranış eskisiyle aynıdır. Sunucular kümedeki shard sayısını `iha:shard_sayisi` anahtarına yazar; farklı değerle başlatılan sunucu hata loglar.
+- **Uyumluluk:** `N=1` iken anahtarlar (`iha:telemetri`, `iha:lider` ...) ve davranış eskisiyle aynıdır.
 
-Kısıt: N çalışırken değiştirilemez; değiştirmek için üreticiler durdurulup stream'ler boşaltılmalıdır.
+### Küme düzeni ve yeniden bölümleme
+
+Düzen Redis'te `iha:bolumleme` hash'inde tutulur: `nesil`, `sayi`, `durum` (`TAMAM` / `GECIS`), `onceki_nesil`, `onceki_sayi`. İlk sunucu düzeni `IHA_SHARD_SAYISI`'ndan (eski sürümlerin `iha:shard_sayisi` anahtarı varsa ondan) oluşturur; sonra ortam değişkeni yok sayılır ve tüm bileşenler Redis'teki değeri kullanır.
+
+`python -m iha bolumle --sayi M` düzeni `WATCH/MULTI` ile tek adımda `nesil+1, sayi=M, durum=GECIS` yapar. Geçiş sürerken ikinci bir yeniden bölümleme reddedilir.
+
+- **Ayrı anahtarlar:** Nesil 0 eski adları kullanır; nesil k>0 ise `iha:telemetri:n<k>:<shard>`, `iha:lider:n<k>:<shard>` gibi. Eski ve yeni düzenin stream'leri hiç karışmaz.
+- **Üretici:** Düzeni `IHA_DUZEN_YENILE_S` aralıkla (ve her yeniden bağlanmada) okur, paketi o anki düzenin stream'ine yazar. Tampondaki paketler de gönderildikleri andaki düzene gider.
+- **Boşaltma:** Sunucular geçişi görünce önceki düzenin shard'larını "eski" olarak tutar ve kotasız lider seçer. Eski shard'ın lideri kalan paketleri işler; geçişi gördükten en az `IHA_BOLUMLEME_BEKLE_S` sonra stream'de okunmamış ve onaylanmamış paket kalmadıysa shard'ı `iha:bolumleme:bosalan:<eski nesil>` kümesine ekler, liderliği bırakır ve stream'i siler.
+- **Sıra koruması:** Yeni düzenin shard'ları geçiş sürerken lider seçer ama okumaz. Son eski shard boşalınca durum `TAMAM` yapılır (`WATCH` ile, bir kez), yeni liderler dedektör durumunu `iha:islenmis`'ten yeniden yükler ve işlemeye başlar. Bir İHA'nın eski stream'deki paketleri böylece hep yeni stream'dekilerden önce işlenir.
+- **Kayıp ve tekrar yok:** Tekrar ayıklama kümeleri İHA ve oturum bazlıdır, düzenden bağımsızdır. Fencing her shard'ın kendi lider anahtarıyla çalışır.
+- **Geç katılan sunucu:** Geçiş sırasında başlayan sunucu eski düzenin henüz boşalmamış shard'larını da kurar ve boşaltmaya katılır. Hiç sunucu yokken başlatılan geçiş, ilk sunucu gelince tamamlanır.
+
+Kısıt: `IHA_BOLUMLEME_BEKLE_S`, `IHA_DUZEN_YENILE_S`'in en az iki katı olmalıdır. Düzeni bu süreden daha uzun süre okuyamayan bir üretici (ör. ağı bölünmüş ama Redis'e yazabilen) eski stream'e geç yazarsa o paket işlenmez; üretici yeniden bağlanırken düzeni hemen okuduğu için bu ancak çok uzun süren tek bir yazmada olabilir.
 
 ## İstatistiksel anomali katmanı
 
@@ -81,12 +95,13 @@ Tek Redis düğümü tek hata noktasıdır. `IHA_REDIS_SENTINEL` ayarlanırsa t�
 | `iha:islenmis` | Stream | İşlenmiş sonuç (`veri`, `sonuc`) |
 | `ihasinyal` | Pub/Sub | Ham telemetri |
 | `ihasinyal_islenmis` | Pub/Sub | İşlenmiş sonuç |
-| `iha_olaylar` | Pub/Sub | LIDER, FAILOVER, DENGELEME, DEVRALMA, YEDEK, STOP, DEVAM, KAPANDI olayları |
+| `iha_olaylar` | Pub/Sub | LIDER, FAILOVER, DENGELEME, BOLUMLEME, DEVRALMA, YEDEK, STOP, DEVAM, KAPANDI olayları |
 | `iha:olay_gecmisi` | List | Son 200 olay |
 | `acil_durum` | Pub/Sub | `STOP` / `DEVAM` |
 | `iha_komut` | Pub/Sub | `DEVRET` veya `DEVRET:<id>` |
 | `iha:lider` | String (TTL) | Aktif sunucu id'si; N>1 iken shard başına `iha:lider:<k>` |
-| `iha:shard_sayisi` | String | Kümenin shard sayısı |
+| `iha:bolumleme` | Hash | Küme düzeni: nesil, sayi, durum, onceki_nesil, onceki_sayi |
+| `iha:bolumleme:bosalan:<nesil>` | Set | Geçişte boşaltılmış eski shard'lar |
 | `iha:son_seq_iha` | Hash | İHA başına son işlenen seq |
 | `iha:sunucu:<id>` | Hash (TTL) | Heartbeat ve sayaçlar |
 | `iha:sistem_durumu` | String | `CALISIYOR` / `DURDURULDU` |

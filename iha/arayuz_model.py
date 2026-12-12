@@ -53,6 +53,7 @@ class IhaDurumu:
     son_seviye: str = "NORMAL"
     son_bulgular: list[dict[str, str]] = field(default_factory=list)
     isleyen: str = ""
+    gecikme_s: float | None = None  # son paketin üretimden işlenmeye süresi
     gecmis: dict[str, collections.deque] = field(default_factory=_gecmis_olustur)
     rota: collections.deque = field(default_factory=lambda: collections.deque(maxlen=ROTA_UZUNLUK))
     paket: int = 0
@@ -100,6 +101,10 @@ class ArayuzModeli:
     @property
     def isleyen(self) -> str:
         return self.secili.isleyen
+
+    @property
+    def gecikme_s(self) -> float | None:
+        return self.secili.gecikme_s
 
     @property
     def gecmis(self) -> dict[str, collections.deque]:
@@ -153,6 +158,7 @@ class ArayuzModeli:
         durum.son_bulgular = list(sonuc.get("bulgular") or [])
         durum.son_seviye = sonuc.get("seviye", "NORMAL")
         durum.isleyen = sonuc.get("sunucu", "")
+        durum.gecikme_s = sonuc.get("gecikme_s")
         durum.son_zaman = simdi
         durum.paket += 1
         self.paket += 1

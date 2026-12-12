@@ -95,6 +95,8 @@ def tekrar_oynat(
     """Kaydedilmiş bir uçuşu telemetri akışına yeniden gönderir."""
     if shard_sayisi is None:
         shard_sayisi = cfg.Ayarlar().shard_sayisi
+    duzen = cfg.duzen_oku(r, shard_sayisi)
+    duzen_zamani = time.monotonic()
     with open(yol, newline="", encoding="utf-8") as f:
         satirlar = list(csv.DictReader(f))
     n = 0
@@ -120,7 +122,9 @@ def tekrar_oynat(
         if simdiki_zaman:
             paket["ts"] = time.time()
         govde = tm.kodla(paket)
-        r.xadd(cfg.telemetri_stream(tm.iha_kimligi(paket), shard_sayisi), {"veri": govde})
+        if time.monotonic() - duzen_zamani >= 1.0:
+            duzen, duzen_zamani = cfg.duzen_oku(r, shard_sayisi), time.monotonic()
+        r.xadd(cfg.telemetri_stream(tm.iha_kimligi(paket), duzen.sayi, duzen.nesil), {"veri": govde})
         r.publish(cfg.KANAL_TELEMETRI, govde)
         n += 1
     return n

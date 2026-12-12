@@ -1,0 +1,42 @@
+# Değişiklik günlüğü
+
+Sürüm numaraları [anlamsal sürümlemeye](https://semver.org/lang/tr/) uyar.
+
+## 2.5.0
+
+- Web arayüzü güvenliği: CSRF koruması (komutlarda JSON zorunlu, farklı `Origin` reddedilir), DNS rebinding koruması (anahtarsız modda yalnızca yerel `Host`), `Content-Security-Policy`, `X-Frame-Options: DENY` (STOP düğmesine tıklatma saldırısına karşı), eşzamanlı akış bağlantısı sınırı (`IHA_WEB_AZAMI_ISTEMCI`), hatalı isteklerde çökmeme, komut sonrası Redis bağlantısının kapatılması.
+- **Düzeltme:** Sunucu, Redis'e bağlandıktan hemen sonraki hazırlık adımlarında (tüketici grubu oluşturma, düzen okuma) ağ hatası alırsa süreç çöküyordu. Artık bağlantıyı sıfırlayıp yeniden deniyor.
+- **Düzeltme:** Ağ arızası altında yeniden bölümleme bazen bitmiyordu: son eski shard'ı boşaltan sunucunun bağlantısı `TAMAM` yazmadan koparsa geçiş takılı kalıyordu; artık herhangi bir sunucu tamamlıyor. Boşaltılıp silinmiş eski stream'ler yeniden oluşturulmuyor.
+- Yeni kaos testi: bölümlemeli kümede ağ arızası sürerken yeniden bölümleme, her paket tam olarak bir kez.
+- `python -m iha --version`.
+- İngilizce README ([README.en.md](README.en.md)).
+- Masaüstü arayüzü sanal ekranda (Xvfb) test ediliyor: canlı veri, sunucu kartları, shard liderleri, onaylı STOP, CSV kaydı, olay günlüğü. Masaüstü arayüzü bölümlemeli kümede shard liderlerini ve yeniden bölümlemeyi gösteriyor.
+- CI: kapsam raporu (en az %75), CodeQL güvenlik taraması, Dependabot. `pre-commit` yapılandırması.
+
+## 2.4.0
+
+- **Düzeltme:** Aşırı yükte işlenmemiş telemetri kayboluyordu. Ham telemetri stream'i artık yalnızca işlenip onaylanan kısım kadar kırpılıyor (`XTRIM MINID`).
+- Yük testi aracı `python -m iha yuk` ve ölçüm raporu ([docs/YUK_TESTI.md](docs/YUK_TESTI.md)).
+- Uçtan uca gecikme: sonuçta `gecikme_s`, Prometheus histogramı, arayüzlerde gösterim, `YuksekGecikme` uyarısı.
+- Grafana: gecikme, shard dağılımı ve bölümleme panelleri.
+- Tip denetimi (mypy) CI'da.
+
+## 2.3.0
+
+- Shard sayısını çalışırken değiştirme: `python -m iha bolumle --sayi N`. Kayıpsız, tekrarsız, İHA başına sıra korunarak.
+
+## 2.2.0
+
+- Redis ACL (rol başına kullanıcı) ve karşılıklı TLS, `python -m iha guvenlik`.
+- Web arayüzünde harita altlığı (gömülü Leaflet + OpenStreetMap).
+- Yatay ölçekleme: İHA'ların shard'lara bölünmesi, shard başına lider, otomatik yük dengeleme.
+
+## 2.1.0
+
+- Tam olarak bir kez işleme (MULTI/EXEC + fencing), üretici tekrarlarının ayıklanması.
+- Birden fazla İHA, EWMA z-skoru ile istatistiksel anomali tespiti.
+- Ağ kaos aracı, Prometheus + Grafana, rota görünümü, web arayüzü.
+
+## 2.0.0
+
+- `iha/` paketi, aktif/yedek sunucular ve kira tabanlı lider seçimi, Redis Streams ile kayıpsız işleme, otomatik failover, çok katmanlı anomali tespiti, yeni arayüz, testler, CI ve Docker.

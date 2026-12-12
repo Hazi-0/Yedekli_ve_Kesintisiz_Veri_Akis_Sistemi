@@ -161,6 +161,57 @@ def test_bolumlenmis_kume_kill9_veri_kaybi_yok(redis_sunucu):
                     p.kill()
 
 
+def test_calisirken_yeniden_bolumleme(redis_sunucu):
+    """Simülatör veri basarken 2 shard'dan 3'e geçilir: kayıp, tekrar ve
+    İHA başına sıra bozulması olmamalı."""
+    port, r = redis_sunucu
+    ortam = {
+        "IHA_SHARD_SAYISI": "2",
+        "IHA_DENGELEME_S": "0.5",
+        "IHA_DUZEN_YENILE_S": "0.2",
+        "IHA_BOLUMLEME_BEKLE_S": "1.0",
+    }
+    surecler = {sid: baslat(port, "sunucu", "--id", sid, **ortam) for sid in ("sunucu-1", "sunucu-2")}
+    try:
+        assert bekle(lambda: r.get("iha:lider:0") and r.get("iha:lider:1"))
+        ADET, IHA = 120, 4
+        sim_arg = ["--periyot", "0.05", "--adet", str(ADET), "--seed", "9", "--iha-sayisi", str(IHA)]
+        surecler["simulator"] = baslat(port, "simulator", *sim_arg, **ortam)
+        assert bekle(lambda: r.xlen("iha:islenmis") >= 100)
+        sonuc = subprocess.run(
+            [sys.executable, "-m", "iha", "bolumle", "--sayi", "3", "--bekle", "30"],
+            cwd=KOK,
+            env={**os.environ, "IHA_REDIS_PORT": str(port), "PYTHONPATH": str(KOK), "IHA_LOG": "WARNING"},
+            capture_output=True,
+            text=True,
+            timeout=40,
+        )
+        assert sonuc.returncode == 0, sonuc.stderr
+        assert surecler["simulator"].wait(30) == 0
+
+        beklenen = {(f"IHA-{i}", s) for i in range(1, IHA + 1) for s in range(1, ADET + 1)}
+
+        def paketler():
+            return [json.loads(x["veri"]) for _, x in r.xrange("iha:islenmis")]
+
+        assert bekle(lambda: {(p["iha_id"], p["seq"]) for p in paketler()} == beklenen, 20)
+        assert len(paketler()) == len(beklenen), "tekrar işlenen paket var"
+        son: dict[str, int] = {}
+        for p in paketler():
+            assert p["seq"] > son.get(p["iha_id"], 0), f"sıra bozuldu: {p['iha_id']} {p['seq']}"
+            son[p["iha_id"]] = p["seq"]
+        assert all(r.get(f"iha:lider:n1:{k}") for k in range(3))
+        assert {r.get(f"iha:lider:n1:{k}") for k in range(3)} == {"sunucu-1", "sunucu-2"}
+    finally:
+        for p in surecler.values():
+            if p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+
+
 def test_stop_simulatoru_durdurur(redis_sunucu):
     port, r = redis_sunucu
     sim = baslat(port, "simulator", "--periyot", "0.05", "--stop-cikis")
@@ -222,6 +273,96 @@ def test_ag_kaosu_altinda_tam_olarak_bir_kez(redis_sunucu):
         surecler.append(sim)
         assert sim.wait(90) == 0
         beklenen = {(iha, s) for iha in ("IHA-1", "IHA-2") for s in range(1, ADET + 1)}
+
+        def islenenler():
+            return [(v["iha_id"], v["seq"]) for v in (json.loads(x["veri"]) for _, x in r.xrange("iha:islenmis"))]
+
+        assert bekle(lambda: set(islenenler()) == beklenen, 40), f"eksik: {len(beklenen - set(islenenler()))}"
+        assert len(islenenler()) == len(beklenen), "tekrar işlenen paket var"
+    finally:
+        for p in surecler:
+            if p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+
+
+def test_ag_kaosu_altinda_bolumlemeli_kume_ve_yeniden_bolumleme(redis_sunucu):
+    """Bölümlemeli kümede (2 shard, 3 sunucu) ağ kaosu sürerken 2'den 3 shard'a
+    geçilir; her paket tam olarak bir kez işlenmelidir."""
+    port, r = redis_sunucu
+    vekil_port = bos_port()
+    vekil = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "iha",
+            "kaos",
+            "--hedef",
+            f"127.0.0.1:{port}",
+            "--dinle",
+            f"127.0.0.1:{vekil_port}",
+            "--gecikme-ms",
+            "5",
+            "--sapma-ms",
+            "3",
+            "--kopar-olasilik",
+            "0.1",
+            "--bolunme",
+            "4:1.0",
+            "--tohum",
+            "2",
+        ],
+        cwd=KOK,
+        env={**os.environ, "PYTHONPATH": str(KOK)},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    ortam = {
+        "IHA_SHARD_SAYISI": "2",
+        "IHA_DENGELEME_S": "0.5",
+        "IHA_DUZEN_YENILE_S": "0.2",
+        "IHA_BOLUMLEME_BEKLE_S": "1.0",
+    }
+    surecler = [vekil]
+    try:
+        time.sleep(0.5)
+        for sid in ("sunucu-1", "sunucu-2", "sunucu-3"):
+            surecler.append(baslat(vekil_port, "sunucu", "--id", sid, **ortam))
+        ADET, IHA = 150, 4
+        sim_arg = ["--periyot", "0.04", "--adet", str(ADET), "--seed", "4", "--iha-sayisi", str(IHA)]
+        sim = baslat(vekil_port, "simulator", *sim_arg, **ortam)
+        surecler.append(sim)
+        assert bekle(lambda: r.xlen("iha:islenmis") >= 120, 30)
+        sonuc = subprocess.run(
+            [sys.executable, "-m", "iha", "bolumle", "--sayi", "3", "--bekle", "60"],
+            cwd=KOK,
+            env={**os.environ, "IHA_REDIS_PORT": str(port), "PYTHONPATH": str(KOK), "IHA_LOG": "WARNING"},
+            capture_output=True,
+            text=True,
+            timeout=70,
+        )
+
+        def teshis():
+            d = r.hgetall("iha:bolumleme")
+            on = d.get("onceki_nesil", "0")
+            akislar = {}
+            for k in range(int(d.get("onceki_sayi", 0) or 0)):
+                ad = f"iha:telemetri:{k}" if on == "0" else f"iha:telemetri:n{on}:{k}"
+                try:
+                    g = r.xinfo_groups(ad)
+                    p = r.xpending(ad, "isleyiciler")
+                except Exception as e:  # noqa: BLE001
+                    g, p = str(e), None
+                akislar[ad] = (r.exists(ad), r.xlen(ad), g, p, r.get(ad.replace("telemetri", "lider")))
+            sunucular = {sid: r.hgetall(f"iha:sunucu:{sid}") for sid in ("sunucu-1", "sunucu-2", "sunucu-3")}
+            return f"{d} bosalan={r.smembers('iha:bolumleme:bosalan:' + on)} akislar={akislar} sunucular={sunucular}"
+
+        assert sonuc.returncode == 0, teshis()
+        assert sim.wait(90) == 0
+        beklenen = {(f"IHA-{i}", s) for i in range(1, IHA + 1) for s in range(1, ADET + 1)}
 
         def islenenler():
             return [(v["iha_id"], v["seq"]) for v in (json.loads(x["veri"]) for _, x in r.xrange("iha:islenmis"))]

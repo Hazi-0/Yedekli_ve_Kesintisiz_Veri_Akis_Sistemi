@@ -30,3 +30,15 @@ groups:
         labels: {seviye: uyari}
         annotations:
           ozet: "10 dakikada 3'ten fazla liderlik değişimi; ağ veya sunucu kararsız olabilir."
+      - alert: BolumlemeTakildi
+        expr: max(iha_bolumleme_gecis) == 1
+        for: 2m
+        labels: {seviye: uyari}
+        annotations:
+          ozet: "Yeniden bölümleme 2 dakikadır bitmedi; eski shard'ları boşaltacak sunucu var mı?"
+      - alert: YuksekGecikme
+        expr: histogram_quantile(0.95, sum by (le) (rate(iha_uctan_uca_gecikme_saniye_bucket[2m]))) > 1
+        for: 2m
+        labels: {seviye: uyari}
+        annotations:
+          ozet: "Telemetrinin %95'i 1 saniyeden geç işleniyor; sunucu ekleyin veya shard sayısını artırın."
