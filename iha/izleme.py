@@ -13,6 +13,8 @@ from .redis_baglanti import redis_baglan_bekle
 from .sunucu import OLAY_GECMISI
 
 CEVRIMDISI = "CEVRIMDISI"
+# Bu kadar saniyedir yeniden görülmeyen yakın çift artık yakın sayılmaz.
+YAKIN_CIFT_SURE_S = 5.0
 
 
 @dataclass
@@ -60,10 +62,11 @@ def kume_durumu(r: Any) -> dict[str, Any]:
     pipe.get(cfg.ANAHTAR_SISTEM_DURUMU)
     pipe.hgetall(cfg.ANAHTAR_SON_SEQ_IHA)
     pipe.smembers(cfg.ANAHTAR_SESSIZ)
+    pipe.zrangebyscore(cfg.ANAHTAR_YAKIN_CIFTLER, simdi - YAKIN_CIFT_SURE_S, "+inf")
     sonuc = pipe.execute()
     hb_listesi = sonuc[: len(idler)]
     shard_cevap = sonuc[len(idler) : len(idler) + 2 * n]
-    son_seq, sistem, iha_seq, sessiz = sonuc[len(idler) + 2 * n :]
+    son_seq, sistem, iha_seq, sessiz, yakin = sonuc[len(idler) + 2 * n :]
     shard_liderleri = {k: shard_cevap[2 * k] for k in range(n)}
     kiralar = [shard_cevap[2 * k + 1] for k in range(n)]
     lidersiz = sum(1 for v in shard_liderleri.values() if not v)
@@ -122,6 +125,8 @@ def kume_durumu(r: Any) -> dict[str, Any]:
         "ihalar": {k: int(v) for k, v in (iha_seq or {}).items()},
         # Telemetrisi kesilmiş (bağlantısı kopmuş olabilecek) İHA'lar
         "sessiz_ihalar": sorted(sessiz or []),
+        # Son birkaç saniyede birbirine tehlikeli yaklaşmış İHA çiftleri
+        "yakin_ciftler": sorted(c.split("|", 1) for c in (yakin or []) if "|" in c),
         "sunucular": sunucular,
         "bekleyen": bekleyen,
         "okunmamis": gecikme,

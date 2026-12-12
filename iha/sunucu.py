@@ -335,6 +335,11 @@ class Shard:
                     continue
                 a, b = sorted((iha, komsu))
                 anahtar = f"{cfg.ONEK_YAKINLIK}{a}|{b}"
+                duvar = time.time()
+                pipe = self.r.pipeline(transaction=False)
+                pipe.zadd(cfg.ANAHTAR_YAKIN_CIFTLER, {f"{a}|{b}": duvar})
+                pipe.zremrangebyscore(cfg.ANAHTAR_YAKIN_CIFTLER, "-inf", duvar - YAKINLIK_SURE_S)
+                pipe.execute()
                 if self.r.set(anahtar, s.id, nx=True, ex=YAKINLIK_SURE_S):
                     s.yakinlik_sayisi += 1
                     mesaj = f"{a} ile {b} çok yakın: {mesafe:.0f} m yatay, {irtifa_farki:.0f} m dikey"

@@ -58,6 +58,7 @@ ANAHTAR_SESSIZ = "iha:sessiz"  # şu an veri gelmeyen İHA'lar (set)
 ANAHTAR_KONUM = "iha:konum"  # İHA'ların son konumu (GEO), yakınlık tespiti için
 ANAHTAR_KONUM_BILGI = "iha:konum_bilgi"  # İHA -> {"irtifa", "ts"} (hash)
 ONEK_YAKINLIK = "iha:yakinlik:"  # aynı çift için tekrar bildirmeyi önleyen anahtarlar
+ANAHTAR_YAKIN_CIFTLER = "iha:yakin_ciftler"  # şu an yakın çiftler (zset "a|b" -> son görülme, unix sn)
 ANAHTAR_LIDER_BILGI = "iha:lider_bilgi"
 # Eski sürümlerin yazdığı shard sayısı (yalnızca ilk geçişte okunur).
 ANAHTAR_SHARD_SAYISI = "iha:shard_sayisi"

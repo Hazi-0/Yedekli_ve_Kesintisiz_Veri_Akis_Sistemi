@@ -4,7 +4,7 @@ Sürüm numaraları [anlamsal sürümlemeye](https://semver.org/lang/tr/) uyar.
 
 ## Yayımlanmadı
 
-- **İHA yakınlaşma uyarısı:** Redis GEO ile shard'lar arası çarpışma riski tespiti (`IHA_YAKINLIK_M`, `IHA_YAKINLIK_IRTIFA_M`), `YAKINLIK` olayı, `iha_yakinlik_toplam` metriği, `IhaYakinlasmasi` alarm kuralı, bildirim servisinde varsayılan olay.
+- **İHA yakınlaşma uyarısı:** Redis GEO ile shard'lar arası çarpışma riski tespiti (`IHA_YAKINLIK_M`, `IHA_YAKINLIK_IRTIFA_M`), `YAKINLIK` olayı, `iha_yakinlik_toplam` metriği, `IhaYakinlasmasi` alarm kuralı, bildirim servisinde varsayılan olay. Şu an yakın çiftler küme durumunda (`yakin_ciftler`), arayüzlerde "⚠ Yakınlaşma" uyarısı ve web haritasında kesik kırmızı çizgiyle gösterilir.
 
 ## 2.7.0
 

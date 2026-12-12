@@ -209,6 +209,8 @@ def lider_metni(kume: dict[str, Any]) -> str:
         metin += f"  (yeniden bölümleme: {b.get('onceki_sayi')} → {kume.get('shard_sayisi')})"
     if kume.get("sessiz_ihalar"):
         metin += f"  ⚠ Veri gelmiyor: {', '.join(kume['sessiz_ihalar'])}"
+    if kume.get("yakin_ciftler"):
+        metin += f"  ⚠ Yakınlaşma: {', '.join(f'{a}↔{b}' for a, b in kume['yakin_ciftler'])}"
     return metin
 
 
