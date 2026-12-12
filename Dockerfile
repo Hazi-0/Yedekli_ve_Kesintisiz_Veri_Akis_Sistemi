@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 LABEL org.opencontainers.image.title="iha-yedekli-veri-akisi" \
       org.opencontainers.image.description="İHA telemetrisi için yedekli ve kesintisiz veri akışı" \
