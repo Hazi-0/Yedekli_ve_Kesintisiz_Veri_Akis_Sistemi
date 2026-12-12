@@ -55,6 +55,8 @@ ROLLER: dict[str, str] = {
         + " ".join(f"&{k}" for k in KANALLAR_HEPSI)
         + f" {BAGLANTI} +@read +@pubsub +set +lpush +ltrim -@admin -@dangerous +xinfo|groups"
     ),
+    # Webhook bildirim servisi: yalnızca dinler ve sıklık sınırı anahtarlarını yazar.
+    "bildirim": (f"~iha:bildirim:* &{cfg.KANAL_ISLENMIS} &{cfg.KANAL_OLAYLAR} {BAGLANTI} +subscribe +unsubscribe +set"),
     "yonetici": "~* &* +@all",
 }
 

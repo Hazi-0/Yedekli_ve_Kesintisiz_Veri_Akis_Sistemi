@@ -31,6 +31,7 @@ from typing import Any
 from . import config as cfg
 from . import komut as komut_mod
 from .arayuz_model import RedisDinleyici
+from .bolge import BolgeHatasi, bolgeleri_yukle
 from .loglama import loglama_kur
 from .redis_baglanti import redis_baglan
 
@@ -173,10 +174,22 @@ def harita_ayarlari() -> dict[str, str]:
     return {"katman": katman, "atif": atif}
 
 
+def bolge_listesi(ayarlar: cfg.Ayarlar) -> list[dict[str, Any]]:
+    """Haritada çizilecek coğrafi sınırlar; dosya hatalıysa uyarı verip boş döner."""
+    if not ayarlar.bolge_dosyasi:
+        return []
+    try:
+        return [b.sozluk() for b in bolgeleri_yukle(ayarlar.bolge_dosyasi)]
+    except BolgeHatasi as e:
+        log.warning("Bölgeler haritaya eklenemedi: %s", e)
+        return []
+
+
 def isleyici_olustur(
     yayinlayici: Yayinlayici, ayarlar: cfg.Ayarlar, token: str | None, redis_fabrika: Any = None
 ) -> type:
     sayfa = _sayfa()
+    bolgeler = bolge_listesi(ayarlar)
 
     class Isleyici(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -214,6 +227,7 @@ def isleyici_olustur(
                         "kume": yayinlayici.son_kume,
                         "komut_yetkili": token is not None or self._yerel(),
                         "harita": harita_ayarlari(),
+                        "bolgeler": bolgeler,
                     },
                 )
             elif yol.startswith("/vendor/") and (statik := _statik(yol)) is not None:

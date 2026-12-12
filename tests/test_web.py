@@ -161,3 +161,24 @@ def test_azami_akis_baglantisi(web, monkeypatch):
     with pytest.raises(urllib.error.HTTPError) as e:
         urllib.request.urlopen(url + "/akis", timeout=3)
     assert e.value.code == 503
+
+
+def test_bolgeler_durumda_doner(web, ayarlar, tmp_path):
+    dosya = tmp_path / "b.json"
+    dosya.write_text(
+        json.dumps({"bolgeler": [{"ad": "<b>X</b>", "tur": "yasak", "poligon": [[39, 32], [39, 33], [40, 33]]}]}),
+        encoding="utf-8",
+    )
+    ayarlar.bolge_dosyasi = str(dosya)
+    url, _ = web()
+    d = json.loads(urllib.request.urlopen(url + "/api/durum", timeout=3).read())
+    assert d["bolgeler"] == [{"ad": "<b>X</b>", "tur": "yasak", "poligon": [[39.0, 32.0], [39.0, 33.0], [40.0, 33.0]]}]
+    sayfa = urllib.request.urlopen(url + "/", timeout=3).read().decode()
+    assert "L.polygon" in sayfa and "textContent" in sayfa
+
+
+def test_hatali_bolge_dosyasi_web_i_dusurmez(web, ayarlar, tmp_path):
+    ayarlar.bolge_dosyasi = str(tmp_path / "yok.json")
+    url, _ = web()
+    d = json.loads(urllib.request.urlopen(url + "/api/durum", timeout=3).read())
+    assert d["bolgeler"] == []

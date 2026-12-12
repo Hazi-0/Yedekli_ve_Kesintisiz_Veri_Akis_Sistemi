@@ -131,6 +131,10 @@ def test_roller_isini_yapabilir(guvenli_redis):
     assert izleyici.xlen(cfg.STREAM_ISLENMIS) == 5
     ps = izleyici.pubsub()
     ps.subscribe(cfg.KANAL_ISLENMIS, cfg.KANAL_OLAYLAR)
+
+    bildirim = redis_baglan(guvenli_redis("bildirim"))
+    assert bildirim.set("iha:bildirim:abc", "1", nx=True, px=1000)
+    bildirim.pubsub().subscribe(cfg.KANAL_ISLENMIS, cfg.KANAL_OLAYLAR)
     s.kapat()
 
 
@@ -145,6 +149,11 @@ def test_yetkisiz_islemler_engellenir(guvenli_redis):
     assert yasak(izleyici, "XADD", cfg.STREAM_TELEMETRI, "*", "veri", json.dumps({}))
     assert yasak(izleyici, "SET", cfg.ANAHTAR_LIDER, "sahte")
     assert yasak(izleyici, "KEYS", "*")
+
+    bildirim = redis_baglan(guvenli_redis("bildirim"))
+    assert yasak(bildirim, "GET", cfg.ANAHTAR_LIDER)
+    assert yasak(bildirim, "SET", cfg.ANAHTAR_LIDER, "sahte")
+    assert yasak(bildirim, "PUBLISH", cfg.KANAL_KOMUT, "STOP")
 
     sunucu = redis_baglan(guvenli_redis("sunucu"))
     assert yasak(sunucu, "FLUSHALL")

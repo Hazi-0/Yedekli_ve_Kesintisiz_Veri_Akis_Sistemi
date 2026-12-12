@@ -1,3 +1,3 @@
 """İHA telemetrisi için yedekli ve kesintisiz veri akışı sistemi."""
 
-__version__ = "2.5.0"
+__version__ = "2.6.0"

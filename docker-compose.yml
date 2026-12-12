@@ -17,6 +17,10 @@ x-iha: &iha
     IHA_LOG_JSON: "0"
     # İHA'ları sunuculara bölmek için: IHA_SHARD_SAYISI=4 docker compose up
     IHA_SHARD_SAYISI: ${IHA_SHARD_SAYISI:-1}
+    # Coğrafi sınırlar: IHA_BOLGE_DOSYASI=deploy/bolgeler.ornek.json docker compose up
+    IHA_BOLGE_DOSYASI: ${IHA_BOLGE_DOSYASI:-}
+  volumes:
+    - ./deploy:/app/deploy:ro
 
 services:
   redis:
@@ -58,7 +62,19 @@ services:
     environment:
       IHA_REDIS_HOST: redis
       IHA_WEB_TOKEN: ${IHA_WEB_TOKEN:-}
+      IHA_BOLGE_DOSYASI: ${IHA_BOLGE_DOSYASI:-}
     ports: ["127.0.0.1:8080:8080"]
+
+  # Slack/Discord/Teams bildirimleri: IHA_WEBHOOK=https://... docker compose --profile bildirim up -d
+  bildirim:
+    <<: *iha
+    profiles: ["bildirim"]
+    command: ["bildirim"]
+    environment:
+      IHA_REDIS_HOST: redis
+      IHA_WEBHOOK: ${IHA_WEBHOOK:-}
+      IHA_BILDIRIM_SEVIYE: ${IHA_BILDIRIM_SEVIYE:-KRITIK}
+      IHA_BILDIRIM_OLAYLAR: ${IHA_BILDIRIM_OLAYLAR:-FAILOVER,STOP,BOLUMLEME}
 
   izle:
     <<: *iha

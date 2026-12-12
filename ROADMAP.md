@@ -51,6 +51,12 @@
 - [x] Aşırı yükte veri kaybı düzeltildi: ham telemetri yalnızca onaylanan kısım kadar kırpılıyor
 - [x] Grafana: shard dağılımı ve bölümleme durumu panelleri
 
+## Tamamlananlar (v2.6)
+
+- [x] Coğrafi sınır (geofence): yasak bölge ve izinli uçuş alanı, web haritasında bölgeler
+- [x] Webhook bildirimleri (Slack / Discord / Teams)
+- [x] Docker imajının GHCR'a çok mimarili yayımlanması
+
 ## Sıradakiler
 
 - [ ] Masaüstü arayüzde harita altlığı: `tkintermapview` denendi, karo yükleyici iş parçacıkları customtkinter ile birlikte çökmeye (segfault) yol açtığı için eklenmedi; harita web arayüzünde

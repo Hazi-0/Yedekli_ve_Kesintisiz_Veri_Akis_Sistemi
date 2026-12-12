@@ -23,6 +23,8 @@ The goal is to show how data should keep flowing in command-and-control systems:
 - **Measured performance:** `python -m iha yuk` load test. On one 4-vCPU machine a single shard processes ~8k packets/s; 4 shards / 4 servers handle 15k packets/s at 45 ms p95 end-to-end latency. See [docs/YUK_TESTI.md](docs/YUK_TESTI.md).
 - **Chaos-tested:** `python -m iha kaos` puts a proxy in front of Redis that adds latency, drops connections and partitions the network. Automated tests verify exactly-once delivery under chaos, under `kill -9`, and during live resharding.
 - **Anomaly detection:** range checks, rate-of-change, position jumps (haversine), battery behaviour, lost/duplicate/out-of-order packets, and an EWMA z-score statistical layer.
+- **Geofencing:** forbidden zones (entry is CRITICAL) and an allowed flight area (leaving it is a WARNING) from a JSON file (`IHA_BOLGE_DOSYASI`, [example](deploy/bolgeler.ornek.json)); alerts fire on transitions only and survive failover without duplicates. Zones are drawn on the web map.
+- **Notifications:** `python -m iha bildirim` forwards critical anomalies and failover/STOP/resharding events to Slack, Discord, Microsoft Teams or any webhook (`IHA_WEBHOOK`), rate-limited per UAV and finding, deduplicated across instances via Redis.
 - **Security:** per-role Redis ACL users (least privilege), mutual TLS, a web UI with token-protected commands plus CSRF / DNS-rebinding protection and a strict CSP.
 - **Observability:** Prometheus metrics (`/metrikler`), health endpoint (`/saglik`), Grafana dashboard with latency percentiles and shard layout, alert rules (no leader, split brain, no standby, packet loss, frequent failover, high latency, stuck resharding).
 - **UIs:** a CustomTkinter desktop app and a dependency-free web UI (Server-Sent Events) with live charts, event log, emergency STOP, failover drill and a route map (embedded Leaflet + OpenStreetMap). Without servers, the UIs validate raw data themselves (degraded mode).
@@ -53,7 +55,12 @@ docker compose --profile izleme up --build    # + Prometheus (:9090) and Grafana
 docker compose -f docker-compose.yml -f docker-compose.kaos.yml up     # run under network chaos
 python -m iha guvenlik --cikti guvenlik --tls --docker
 docker compose -f docker-compose.yml -f docker-compose.guvenli.yml up  # ACL + mTLS
+IHA_BOLGE_DOSYASI=deploy/bolgeler.ornek.json docker compose up         # with example geofences
+IHA_WEBHOOK=https://hooks.slack.com/services/... docker compose --profile bildirim up -d
 ```
+
+Prebuilt multi-arch images (amd64, arm64) are published to GHCR on every release:
+`docker run --rm ghcr.io/hazi-0/iha-yedekli-veri-akisi:latest --version`
 
 ## Commands
 
@@ -68,6 +75,7 @@ All run as `python -m iha <command>`:
 | `komut stop` / `devam` / `devret` | Emergency stop, resume, manual failover |
 | `bolumle --sayi N` | Change the shard count of a running cluster |
 | `yuk` | Load test: throughput, loss/duplicates, end-to-end latency |
+| `bildirim` | Webhook notifications (Slack/Discord/Teams) for critical anomalies and cluster events |
 | `kaos` | Network-fault-injecting proxy in front of Redis |
 | `guvenlik` | Generate ACL users, passwords and TLS certificates |
 | `kayit` | Export processed data to CSV / replay a recorded flight |

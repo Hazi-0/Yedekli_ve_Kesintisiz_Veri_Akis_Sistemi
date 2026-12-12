@@ -28,6 +28,7 @@ from typing import Any
 from . import config as cfg
 from . import telemetri as tm
 from .anomali import KRITIK, CokluDedektor
+from .bolge import BolgeHatasi, bolgeleri_yukle
 from .loglama import loglama_kur
 from .metrik import Histogram
 from .redis_baglanti import redis_baglan_bekle
@@ -117,7 +118,7 @@ class Shard:
         self.coklu = shard_sayisi > 1 or nesil > 0
         self.rol = YEDEK
         self.donem = 0
-        self.dedektor = CokluDedektor()
+        self.dedektor = CokluDedektor(bolgeler=sunucu.bolgeler)
         self.devret_bekle_kadar = 0.0
         self.son_sahiplenme = 0.0
         self.lidersiz_ilk = 0.0  # lidersiz görüldüğü ilk an (0 = lideri var)
@@ -492,6 +493,7 @@ class Sunucu:
         self.r: Any | None = None
         self.bitir = threading.Event()
         self.duzen = cfg.Duzen(sayi=self.ayarlar.shard_sayisi)
+        self.bolgeler = bolgeleri_yukle(self.ayarlar.bolge_dosyasi) if self.ayarlar.bolge_dosyasi else []
         self.shardlar = [Shard(self, k, self.duzen.sayi) for k in range(self.duzen.sayi)]
         # Yeniden bölümleme sürerken boşaltılan önceki düzenin shard'ları
         self.eski: list[Shard] = []
@@ -1032,7 +1034,13 @@ def main(argv: list[str] | None = None) -> None:
     if a.kira_ms:
         ayarlar.failover.lider_kira_ms = a.kira_ms
     loglama_kur(ayarlar.log_seviyesi)
-    sunucu = Sunucu(a.id, ayarlar)
+    try:
+        sunucu = Sunucu(a.id, ayarlar)
+    except BolgeHatasi as e:
+        log.error("%s", e)
+        raise SystemExit(2) from e
+    if sunucu.bolgeler:
+        log.info("Coğrafi sınır etkin: %d bölge (%s)", len(sunucu.bolgeler), ayarlar.bolge_dosyasi)
 
     def _sinyal(*_: Any) -> None:
         sunucu.bitir.set()
