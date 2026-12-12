@@ -29,6 +29,7 @@ from . import config as cfg
 from . import telemetri as tm
 from .anomali import KRITIK, CokluDedektor
 from .loglama import loglama_kur
+from .metrik import Histogram
 from .redis_baglanti import redis_baglan_bekle
 
 log = logging.getLogger("iha.sunucu")
@@ -55,6 +56,23 @@ def olay_yayinla(r: Any, tur: str, sunucu: str, mesaj: str, **ek: Any) -> dict[s
 
 TEKRAR_PENCERESI = 20000  # oturum başına hatırlanan son seq sayısı
 TEKRAR_TTL_S = 24 * 3600
+
+
+# Bundan eski paketler (ör. kayıttan tekrar oynatılan uçuş) gecikme ölçümüne katılmaz.
+GECIKME_UST_SINIR_S = 3600.0
+
+
+def _gecikme(veri: Any, simdi: float) -> float | None:
+    """Paketin üretilmesinden (``ts``) işlenmesine kadar geçen süre."""
+    if not isinstance(veri, dict):
+        return None
+    try:
+        gecikme = simdi - float(veri["ts"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if gecikme > GECIKME_UST_SINIR_S:
+        return None
+    return max(0.0, gecikme)  # saat farkı nedeniyle negatif çıkabilir
 
 
 def _kimlik(veri: Any) -> tuple[str, int] | None:
@@ -348,6 +366,9 @@ class Shard:
             s.reddedilen_yazma += 1
             return False
         s.islenen += sum(1 for _, c, _ in yazilacak if c is not None)
+        for _, c, _ in yazilacak:
+            if c is not None and "gecikme_s" in c:
+                s.gecikme.gozlem(c["gecikme_s"])
         s.anomali_sayisi += anomalili
         if tekrar:
             s.atlanan_tekrar += tekrar
@@ -379,6 +400,7 @@ class Shard:
                 yeni.setdefault(k[0], []).append(k[1])
             bulgular = self.dedektor.kontrol(veri)
             anomalili += bool(bulgular)
+            simdi = time.time()
             cikti = {
                 "veri": veri if isinstance(veri, dict) else {"ham": str(ham)},
                 "iha_id": tm.iha_kimligi(veri),
@@ -389,9 +411,12 @@ class Shard:
                 "sunucu": self.s.id,
                 "donem": self.donem,
                 "shard": self.no,
-                "islenme_zamani": time.time(),
+                "islenme_zamani": simdi,
                 "stream_id": mesaj_id,
             }
+            gecikme = _gecikme(veri, simdi)
+            if gecikme is not None:
+                cikti["gecikme_s"] = round(gecikme, 4)
             yazilacak.append((mesaj_id, cikti, json.dumps(cikti, ensure_ascii=False)))
             if bulgular:
                 log.info(
@@ -445,6 +470,8 @@ class Sunucu:
         self.atlanan_tekrar = 0
         self.dengeleme_sayisi = 0
         self.dengeleme_ile_alinan = 0
+        # Paketin üretilmesinden sonucun yazılmasına kadar geçen süre
+        self.gecikme = Histogram()
         self.redis_bagli = False
 
     # --- tek shard'lı kullanım ve testler için kısayollar ---------------------
@@ -835,6 +862,8 @@ class Sunucu:
             "reddedilen_yazma": self.reddedilen_yazma,
             "atlanan_tekrar": self.atlanan_tekrar,
             "dengeleme": self.dengeleme_sayisi,
+            "gecikme_p50_s": self.gecikme.yuzdelik(0.5),
+            "gecikme_p95_s": self.gecikme.yuzdelik(0.95),
             **{f"dedektor_{k}": v for k, v in dedektor_ist.items()},
         }
 
@@ -878,6 +907,11 @@ class Sunucu:
             f"iha_izlenen_iha{{{etiket}}} {sum(len(sh.dedektor.dedektorler) for sh in self.shardlar)}",
             "# TYPE iha_sahiplenilen_paket_toplam counter",
             f"iha_sahiplenilen_paket_toplam{{{etiket}}} {self.sahiplenilen}",
+            *self.gecikme.satirlar(
+                "iha_uctan_uca_gecikme_saniye",
+                etiket,
+                "Telemetrinin üretilmesinden işlenip yazılmasına kadar geçen süre",
+            ),
             "# TYPE iha_dengeleme_toplam counter",
             f"iha_dengeleme_toplam{{{etiket}}} {self.dengeleme_sayisi}",
             "# TYPE iha_dengeleme_ile_alinan_toplam counter",

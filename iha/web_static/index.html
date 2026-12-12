@@ -124,7 +124,7 @@ $("ihaSec").addEventListener("change", (e) => { durum.secili = e.target.value; $
 
 function islenmis(s) {
   const v = s.veri || {}, id = s.iha_id || v.iha_id || "IHA-1", d = ihaDurumu(id);
-  d.veri = v; d.bulgular = s.bulgular || []; d.seviye = s.seviye || "NORMAL"; d.sunucu = s.sunucu || "";
+  d.veri = v; d.bulgular = s.bulgular || []; d.seviye = s.seviye || "NORMAL"; d.sunucu = s.sunucu || ""; d.gecikme = s.gecikme_s;
   durum.sonIslenmis = Date.now() / 1000; durum.paket++;
   if (d.bulgular.length) durum.anomali++;
   if (d.seviye === "KRITIK") durum.kritik++;
@@ -291,7 +291,7 @@ function ciz() {
     for (const k of ["hiz", "irtifa", "batarya", "seq"]) if (k in d.veri) $("d-" + k).textContent = d.veri[k];
     for (const k of ["x", "y"]) if (k in d.veri) $("d-" + k).textContent = Number(d.veri[k]).toFixed(5);
     $("batBar").style.width = Math.max(0, Math.min(100, d.veri.batarya || 0)) + "%";
-    $("kaynak").textContent = `İşleyen: ${d.sunucu || "-"}`;
+    $("kaynak").textContent = `İşleyen: ${d.sunucu || "-"}` + (d.gecikme != null ? `  •  Gecikme: ${Math.round(d.gecikme * 1000)} ms` : "");
     grafik("g-hiz", d.gecmis.hiz, "#4fc3f7", "Hız", "km/sa");
     grafik("g-irtifa", d.gecmis.irtifa, "#81c784", "İrtifa", "m");
     grafik("g-batarya", d.gecmis.batarya, "#ffb74d", "Batarya", "%");
