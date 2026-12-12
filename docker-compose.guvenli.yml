@@ -38,6 +38,9 @@ services:
   web:
     env_file: [guvenlik/izleyici.env]
     volumes: *guvenlik-hacmi
+  bildirim:
+    env_file: [guvenlik/bildirim.env]
+    volumes: *guvenlik-hacmi
   izle:
     env_file: [guvenlik/izleyici.env]
     volumes: *guvenlik-hacmi

@@ -19,6 +19,8 @@ Amaç, komuta-kontrol sistemlerinde verinin nasıl kesintisiz akması gerektiği
 - **Birden fazla İHA:** `--iha-sayisi 3` ile filo simülasyonu; her İHA ayrı izlenir, arayüzde menüden seçilir.
 - **Simülatör tarafında tampon:** Redis'e ulaşılamazsa paketler yerelde biriktirilir ve bağlantı dönünce sırasıyla gönderilir.
 - **Çok katmanlı anomali tespiti:** sınır kontrolü, değişim hızı, konum sıçraması (haversine), batarya davranışı, kayıp/tekrar/sırası bozuk paket, düşük batarya ve EWMA z-skoru ile istatistiksel tespit.
+- **Coğrafi sınır (geofence):** `IHA_BOLGE_DOSYASI` ile verilen yasak bölgelere girişte KRİTİK, izinli uçuş alanının dışına çıkışta UYARI üretilir; bölgeler web haritasında çizilir. Ayrıntı aşağıda.
+- **Bildirimler:** `python -m iha bildirim` kritik anomalileri ve failover/STOP/bölümleme olaylarını Slack, Discord, Microsoft Teams veya herhangi bir webhook'a iletir. Aynı bildirim belirli aralıkta bir kez gider; birden fazla bildirim süreci çalışsa da tekrar olmaz.
 - **Arayüz:** sunucuların gerçek rolleri, sistem modu (NORMAL / YEDEKSİZ / DEGRADE / DURDURULDU), canlı grafikler, olay günlüğü, onaylı acil STOP, failover tatbikatı, CSV uçuş kaydı. Hiç sunucu kalmasa bile arayüz ham veriyi kendisi doğrulamaya devam eder.
 - **Web arayüzü:** `python -m iha web` ile tarayıcıdan canlı izleme (Server-Sent Events): sunucu kartları, grafikler, olay günlüğü, anahtarla korunan komut butonları (CSRF ve DNS rebinding korumalı) ve **harita üzerinde rota** (OpenStreetMap altlığı, Leaflet gömülü). İnternet yoksa ya da `IHA_HARITA_KATMANI=kapali` verilirse çevrimdışı çizime geçer; kendi karo sunucunuz `IHA_HARITA_KATMANI=https://.../{z}/{x}/{y}.png` ile verilebilir. Ek Python bağımlılığı gerektirmez.
 - **Ağ kaosu testi:** `python -m iha kaos` Redis önüne gecikme ekleyen, bağlantıları rastgele koparan ve ağı periyodik olarak bölen bir vekil koyar. Otomatik test bu koşullar altında her paketin tam olarak bir kez işlendiğini doğrular.
@@ -75,6 +77,15 @@ python arayuz.py                     # arayüz yerelde, Redis 6379'a bağlanır
 
 docker compose --profile izleme up --build                          # + Prometheus (9090) ve Grafana (3000)
 docker compose -f docker-compose.yml -f docker-compose.kaos.yml up  # ağ kaosu altında çalıştır
+IHA_BOLGE_DOSYASI=deploy/bolgeler.ornek.json docker compose up      # örnek yasak/izinli bölgelerle
+IHA_WEBHOOK=https://hooks.slack.com/services/... docker compose --profile bildirim up -d
+```
+
+Hazır imaj her sürümde GitHub Container Registry'ye gönderilir (amd64 ve arm64):
+
+```bash
+docker run --rm ghcr.io/hazi-0/iha-yedekli-veri-akisi:latest --version
+docker run -e IHA_REDIS_HOST=redis-adresi ghcr.io/hazi-0/iha-yedekli-veri-akisi:2.6 sunucu --id sunucu-1
 ```
 
 Docker Compose web arayüzünü de başlatır: http://localhost:8080
@@ -99,6 +110,7 @@ Hepsi `python -m iha <komut>` ile de çalışır:
 | `kaos --hedef 127.0.0.1:6379 --dinle 127.0.0.1:6380 [--gecikme-ms 20] [--kopar-olasilik 0.05] [--bolunme 30:5]` | Redis önünde ağ arızası enjekte eden vekil |
 | `kayit disa-aktar ucus.csv` / `kayit oynat ucus.csv [--hiz 5]` | İşlenmiş akışı CSV'ye yaz / kaydı yeniden oynat |
 | `bolumle --sayi 8 [--bekle 60]` / `bolumle --durum` | Çalışan kümede shard sayısını değiştirir |
+| `bildirim [--webhook URL] [--seviye KRITIK\|UYARI\|KAPALI] [--aralik 60] [--dene]` | Kritik anomali ve küme olaylarını webhook'lara bildirir |
 | `yuk --iha 40 --hiz 6000 --sure 10 [--json]` | Yük testi: işlenme hızı, kayıp/tekrar ve uçtan uca gecikme ([sonuçlar](docs/YUK_TESTI.md)) |
 
 ## Güvenlik (Redis ACL + TLS)
@@ -162,6 +174,8 @@ Tüm ayarlar ortam değişkenleriyle değiştirilebilir. Tam liste ve açıklama
 | `IHA_LIDER_KIRA_MS` | `3000` | Aktif sunucu bu süre sessiz kalırsa yedek devralır |
 | `IHA_HEARTBEAT_S` | `1.0` | Heartbeat / kira yenileme aralığı |
 | `IHA_SHARD_SAYISI` | `1` | Kümenin ilk kurulumundaki shard sayısı; sonra `python -m iha bolumle` ile değişir |
+| `IHA_BOLGE_DOSYASI` | boş | Coğrafi sınırlar (yasak/izinli bölgeler) JSON dosyası |
+| `IHA_WEBHOOK` | boş | Bildirim servisi için webhook adresleri (virgülle ayrılmış) |
 | `IHA_LOG_JSON` | `0` | `1` ise loglar JSON satırları olarak basılır |
 
 ## Anomali tespiti
@@ -176,8 +190,33 @@ Tüm ayarlar ortam değişkenleriyle değiştirilebilir. Tam liste ve açıklama
 | Sıra numarası | Kayıp paket (boşluk) | KRİTİK |
 | Sıra numarası | Tekrar eden veya sırası bozuk paket | UYARI |
 | İstatistiksel | Hız/irtifa değişiminin EWMA'ya göre z-skoru > 7 | UYARI |
+| Coğrafi sınır | Yasak bölgeye giriş | KRİTİK |
+| Coğrafi sınır | İzinli uçuş alanının dışına çıkış | UYARI |
 
 Simülatör 30 pakette bir bilerek anomali enjekte eder. Testler, normal uçuşta hiç yanlış alarm üretilmediğini, enjekte edilen anomalilerin yakalandığını ve istatistiksel katmanın sabit eşiklerin altında kalan ani değişimleri yakaladığını doğrular.
+
+### Coğrafi sınırlar
+
+Bölgeler bir JSON dosyasında tanımlanır, noktalar `[enlem, boylam]` sırasındadır ([örnek](deploy/bolgeler.ornek.json)):
+
+```json
+{"bolgeler": [
+  {"ad": "Görev alanı", "tur": "izinli", "poligon": [[38.9, 31.7], [38.9, 33.3], [40.1, 33.3], [40.1, 31.7]]},
+  {"ad": "Havalimanı", "tur": "yasak", "poligon": [[40.02, 32.90], [40.02, 33.08], [40.20, 33.08], [40.20, 32.90]]}
+]}
+```
+
+Sunucular ve web arayüzü aynı dosyayı `IHA_BOLGE_DOSYASI` ile okur. Bulgu yalnızca geçiş anında üretilir: İHA yasak bölgede kaldıkça her pakette tekrar edilmez, çıkıp yeniden girerse yeniden bildirilir. Lider değişiminde yeni sunucu son işlenen konumu sessizce yükler, böylece aynı ihlal iki kez bildirilmez. Hatalı bir dosyada sunucu açıklayıcı bir hatayla başlamayı reddeder.
+
+## Bildirimler
+
+```bash
+export IHA_WEBHOOK=https://hooks.slack.com/services/...,https://discord.com/api/webhooks/...
+python -m iha bildirim --dene     # deneme mesajı gönder
+python -m iha bildirim            # dinlemeye başla
+```
+
+Gövde biçimi adrese göre seçilir (Slack/Teams `text`, Discord `content`, diğerleri ham ayrıntılı JSON). `IHA_BILDIRIM_SEVIYE` (varsayılan `KRITIK`) hangi bulguların, `IHA_BILDIRIM_OLAYLAR` (varsayılan `FAILOVER,STOP,BOLUMLEME`) hangi küme olaylarının bildirileceğini belirler. Aynı İHA'nın aynı bulgusu `IHA_BILDIRIM_ARALIK_S` (varsayılan 60 s) içinde bir kez gönderilir. Geçici hatalarda üç kez yeniden denenir. Güvenli kurulumda servis yalnızca dinleme yetkisi olan `bildirim` rolüyle bağlanır.
 
 ## Testler
 
@@ -200,6 +239,8 @@ iha/
   config.py          ortam değişkeniyle yapılandırma, kanal/anahtar adları
   telemetri.py       paket şeması, doğrulama, haversine
   anomali.py         çok katmanlı anomali dedektörü
+  bolge.py           coğrafi sınırlar (nokta-poligon, bölge dosyası)
+  bildirim.py        Slack/Discord/Teams webhook bildirimleri
   simulator.py       uçuş modeli, yayıncı + tampon, STOP dinleyici
   sunucu.py          lider seçimi, heartbeat, stream işleme, failover, sağlık/metrik
   izleme.py          küme durumu + terminal izleyici
@@ -212,7 +253,7 @@ iha/
   bolumle.py         çalışan kümede shard sayısını değiştirme
   yuk.py             yük testi
   metrik.py          Prometheus histogramı
-deploy/              Prometheus, uyarı kuralları, Grafana panosu
+deploy/              Prometheus, uyarı kuralları, Grafana panosu, örnek bölge dosyası
 arayuz.py, iha_simulator.py, server.py   geriye dönük uyumlu giriş noktaları
 tests/               pytest testleri
 ```

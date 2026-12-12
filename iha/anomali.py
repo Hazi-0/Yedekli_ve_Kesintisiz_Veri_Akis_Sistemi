@@ -10,6 +10,8 @@ Katmanlar:
 7. İstatistiksel: hız ve irtifa değişim hızının EWMA ortalama/varyansına göre
    z-skoru. Sabit eşiklerin altında kalan ama uçuşun kendi davranışına göre
    olağandışı olan değişimleri yakalar.
+8. Coğrafi sınır (geofence): yasak bölgeye giriş ve izinli alan dışına çıkış
+   (bkz. :mod:`iha.bolge`). Yalnızca geçiş anında bildirilir.
 
 Birden fazla İHA için :class:`CokluDedektor`, her ``iha_id`` için ayrı bir
 :class:`AnomaliDedektoru` tutar.
@@ -22,6 +24,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from . import telemetri as tm
+from .bolge import Bolge, BolgeDurumu, konum_degerlendir
 
 UYARI = "UYARI"
 KRITIK = "KRITIK"
@@ -97,6 +100,8 @@ class AnomaliDedektoru:
     anomalili: int = 0
     istatistik_hiz: Ewma | None = None
     istatistik_irtifa: Ewma | None = None
+    bolgeler: list[Bolge] = field(default_factory=list)
+    bolge_durumu: BolgeDurumu = field(default_factory=BolgeDurumu)
 
     def __post_init__(self) -> None:
         self._ewma_sifirla()
@@ -108,12 +113,16 @@ class AnomaliDedektoru:
     def sifirla(self) -> None:
         self.onceki = None
         self.son_seq = None
+        self.bolge_durumu.sifirla()
         self._ewma_sifirla()
 
     def durum_yukle(self, veri: dict[str, Any]) -> None:
         """Başka bir sunucunun son işlediği paketten devam etmek için."""
         self.onceki = tm.dogrula(veri)
         self.son_seq = self.onceki["seq"]
+        # Önceki liderin zaten bildirdiği bölge ihlalini yeniden bildirmemek için
+        # konumu sessizce değerlendir.
+        self._bolge_kontrol(self.onceki)
 
     def kontrol(self, ham: Any) -> list[Bulgu]:
         try:
@@ -132,6 +141,7 @@ class AnomaliDedektoru:
             return bulgular
 
         bulgular += self._sinir_kontrol(veri)
+        bulgular += self._bolge_kontrol(veri)
         if self.onceki is not None:
             degisim = self._degisim_kontrol(veri, self.onceki)
             bulgular += degisim
@@ -180,6 +190,19 @@ class AnomaliDedektoru:
             out.append(Bulgu("BATARYA_KRITIK", KRITIK, f"Batarya kritik: %{v['batarya']}"))
         elif v["batarya"] < p.dusuk_batarya:
             out.append(Bulgu("BATARYA_DUSUK", UYARI, f"Batarya düşük: %{v['batarya']}"))
+        return out
+
+    def _bolge_kontrol(self, v: dict[str, Any]) -> list[Bulgu]:
+        if not self.bolgeler:
+            return []
+        d = self.bolge_durumu
+        yasak, disinda = konum_degerlendir(self.bolgeler, v["x"], v["y"])
+        out: list[Bulgu] = []
+        for ad in sorted(yasak - d.yasak_icinde):
+            out.append(Bulgu("YASAK_BOLGE", KRITIK, f"Yasak bölgeye girildi: {ad}"))
+        if disinda and (d.bilinmiyor or not d.izinli_disinda):
+            out.append(Bulgu("IZINLI_ALAN_DISI", UYARI, "İzinli uçuş alanının dışına çıkıldı"))
+        d.yasak_icinde, d.izinli_disinda, d.bilinmiyor = yasak, disinda, False
         return out
 
     def _degisim_kontrol(self, v: dict[str, Any], o: dict[str, Any]) -> list[Bulgu]:
@@ -246,12 +269,13 @@ class CokluDedektor:
     """Her İHA için ayrı dedektör tutar; arayüzü tek dedektörle uyumludur."""
 
     profil: AnomaliProfili = field(default_factory=AnomaliProfili)
+    bolgeler: list[Bolge] = field(default_factory=list)
     dedektorler: dict[str, AnomaliDedektoru] = field(default_factory=dict)
     son_iha: str | None = None
 
     def dedektor(self, iha_id: str) -> AnomaliDedektoru:
         if iha_id not in self.dedektorler:
-            self.dedektorler[iha_id] = AnomaliDedektoru(profil=self.profil)
+            self.dedektorler[iha_id] = AnomaliDedektoru(profil=self.profil, bolgeler=self.bolgeler)
         return self.dedektorler[iha_id]
 
     def kontrol(self, ham: Any) -> list[Bulgu]:

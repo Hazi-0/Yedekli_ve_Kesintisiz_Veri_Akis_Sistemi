@@ -217,3 +217,5 @@ class Ayarlar:
     log_seviyesi: str = field(default_factory=lambda: _env_str("IHA_LOG", "INFO"))
     # İHA'ların kaç bölüme ayrılacağı. Üreticiler ve sunucular aynı değeri kullanmalı.
     shard_sayisi: int = field(default_factory=lambda: max(1, _env_int("IHA_SHARD_SAYISI", 1)))
+    # Coğrafi sınırların (yasak/izinli bölgeler) JSON dosyası; boşsa geofence kapalı.
+    bolge_dosyasi: str = field(default_factory=lambda: _env_str("IHA_BOLGE_DOSYASI", ""))

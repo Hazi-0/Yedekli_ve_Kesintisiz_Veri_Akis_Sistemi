@@ -2,6 +2,13 @@
 
 Sürüm numaraları [anlamsal sürümlemeye](https://semver.org/lang/tr/) uyar.
 
+## 2.6.0
+
+- **Coğrafi sınır (geofence):** `IHA_BOLGE_DOSYASI` ile yasak bölgeler ve izinli uçuş alanı. Yasak bölgeye giriş KRİTİK `YASAK_BOLGE`, izinli alanın dışına çıkış UYARI `IZINLI_ALAN_DISI` bulgusu üretir; yalnızca geçişte bildirilir, failover'da tekrarlanmaz. Bölgeler web haritasında ve çevrimdışı çizimde gösterilir. Örnek: [deploy/bolgeler.ornek.json](deploy/bolgeler.ornek.json).
+- **Bildirim servisi** `python -m iha bildirim`: kritik anomaliler ve FAILOVER/STOP/BOLUMLEME olayları Slack, Discord, Teams veya genel webhook'lara. Redis üzerinden paylaşılan sıklık sınırı, geçici hatalarda yeniden deneme, loglarda webhook sırrı gizlenir. Docker Compose `bildirim` profili, ACL'de yalnızca dinleyebilen `bildirim` rolü.
+- **Docker imajı GHCR'da:** her GitHub sürümünde `ghcr.io/hazi-0/iha-yedekli-veri-akisi` (amd64 + arm64) yayımlanır.
+- Docker Compose `deploy/` klasörünü konteynerlere salt okunur bağlar.
+
 ## 2.5.0
 
 - Web arayüzü güvenliği: CSRF koruması (komutlarda JSON zorunlu, farklı `Origin` reddedilir), DNS rebinding koruması (anahtarsız modda yalnızca yerel `Host`), `Content-Security-Policy`, `X-Frame-Options: DENY` (STOP düğmesine tıklatma saldırısına karşı), eşzamanlı akış bağlantısı sınırı (`IHA_WEB_AZAMI_ISTEMCI`), hatalı isteklerde çökmeme, komut sonrası Redis bağlantısının kapatılması.

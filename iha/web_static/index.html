@@ -191,6 +191,10 @@ function grafik(id, degerler, renk, baslik, birim) {
   $(id + "-b").textContent = `${baslik}: ${degerler[degerler.length - 1].toFixed(1)} ${birim}`;
 }
 
+// Coğrafi sınırlar (IHA_BOLGE_DOSYASI): yasak bölgeler kırmızı dolgulu, izinli alan yeşil kesikli.
+const BOLGE_RENK = { yasak: "#ff453a", izinli: "#30d158" };
+let bolgeler = [];
+
 function rota() {
   const [x, w, h] = tuval($("rota")), ihalar = Object.keys(durum.ihalar).sort(dogalSira);
   const noktalar = ihalar.flatMap((id) => durum.ihalar[id].rota);
@@ -202,6 +206,12 @@ function rota() {
   const olcek = Math.min((w - 2 * k) / boyA, (h - 2 * k) / enA);
   const ox = k + ((w - 2 * k) - boyA * olcek) / 2, oy = k + ((h - 2 * k) - enA * olcek) / 2;
   const p = ([a, b]) => [ox + (b - boyMin) * kx * olcek, oy + (enMax - a) * olcek];
+  for (const b of bolgeler) {
+    x.beginPath(); b.poligon.forEach((n, i) => { const [px, py] = p(n); i ? x.lineTo(px, py) : x.moveTo(px, py); }); x.closePath();
+    const renk = BOLGE_RENK[b.tur]; x.strokeStyle = renk; x.lineWidth = 1.5;
+    x.setLineDash(b.tur === "izinli" ? [6, 4] : []); x.stroke(); x.setLineDash([]);
+    if (b.tur === "yasak") { x.fillStyle = renk + "33"; x.fill(); }
+  }
   const sira = [...ihalar].sort((a, b) => (a === durum.secili) - (b === durum.secili));
   for (const id of sira) {
     const r = durum.ihalar[id].rota, renk = RENKLER[ihalar.indexOf(id) % RENKLER.length];
@@ -238,6 +248,13 @@ function haritaKur(ayar) {
   }
   harita.L = L.map("harita", { zoomControl: true, attributionControl: true }).setView([39.5, 32.5], 8);
   L.tileLayer(ayar.katman, { maxZoom: 18, attribution: ayar.atif }).addTo(harita.L);
+  for (const b of bolgeler) {
+    const renk = BOLGE_RENK[b.tur];
+    L.polygon(b.poligon, b.tur === "yasak"
+      ? { color: renk, weight: 2, fillColor: renk, fillOpacity: 0.2 }
+      : { color: renk, weight: 2, dashArray: "6 4", fill: false })
+      .bindTooltip(Object.assign(document.createElement("span"), { textContent: `${b.ad} (${b.tur})` })).addTo(harita.L);
+  }
   haritaModu("harita");
 }
 
@@ -330,7 +347,9 @@ $("devam").onclick = () => komut("devam");
 $("devret").onclick = () => komut("devret");
 
 baglan();
-fetch("api/durum").then((y) => y.json()).then((d) => haritaKur(d.harita)).catch(() => haritaKur(null));
+fetch("api/durum").then((y) => y.json())
+  .then((d) => { bolgeler = Array.isArray(d.bolgeler) ? d.bolgeler : []; haritaKur(d.harita); })
+  .catch(() => haritaKur(null));
 setInterval(ciz, 250);
 </script>
 </body>
