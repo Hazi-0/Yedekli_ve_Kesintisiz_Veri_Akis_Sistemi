@@ -34,3 +34,15 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y redis-server
       - run: pip install -r requirements-dev.txt
       - run: pytest -v --cov --cov-report=term --cov-report=markdown-append:$GITHUB_STEP_SUMMARY --cov-fail-under=75
+
+  arayuz:
+    # Masaüstü arayüzü sanal ekranda (Xvfb) test edilir.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y xvfb
+      - run: pip install -r requirements-dev.txt
+      - run: xvfb-run -a pytest -v tests/test_arayuz_gui.py

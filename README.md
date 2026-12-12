@@ -5,6 +5,8 @@
 ![Python](https://img.shields.io/badge/python-3.10%20%7C%203.12%20%7C%203.13-blue)
 ![Lisans](https://img.shields.io/badge/lisans-MIT-green)
 
+**Türkçe** · [English](README.en.md)
+
 Bir İHA'nın yer istasyonuna gönderdiği telemetri verisini simüle eden, bu veriyi **Redis Streams** üzerinden **aktif/yedek iki sunucuya** taşıyan, aktif sunucu çöktüğünde **otomatik failover** yapan ve gelen veride **çok katmanlı anomali tespiti** yapan bir Python projesi.
 
 Amaç, komuta-kontrol sistemlerinde verinin nasıl kesintisiz akması gerektiğini, bir sunucu öldüğünde hiçbir paketin kaybolmamasını ve bozuk verinin nasıl yakalanabileceğini göstermek.
@@ -186,6 +188,7 @@ ruff check .
 mypy              # tip denetimi
 pytest --cov      # kapsam raporu
 pre-commit install  # (isteğe bağlı) her commit'te ruff
+xvfb-run -a pytest tests/test_arayuz_gui.py   # masaüstü arayüzü, sanal ekranda
 ```
 
 CI, her push ve PR'da Python 3.10, 3.12 ve 3.13 üzerinde testleri (en az %75 kapsam), lint'i ve tip denetimini çalıştırır. CodeQL kodu güvenlik açıklarına karşı tarar, Dependabot bağımlılıkları güncel tutar. Değişiklikler: [CHANGELOG.md](CHANGELOG.md).

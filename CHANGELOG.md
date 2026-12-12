@@ -9,6 +9,8 @@ Sürüm numaraları [anlamsal sürümlemeye](https://semver.org/lang/tr/) uyar.
 - **Düzeltme:** Ağ arızası altında yeniden bölümleme bazen bitmiyordu: son eski shard'ı boşaltan sunucunun bağlantısı `TAMAM` yazmadan koparsa geçiş takılı kalıyordu; artık herhangi bir sunucu tamamlıyor. Boşaltılıp silinmiş eski stream'ler yeniden oluşturulmuyor.
 - Yeni kaos testi: bölümlemeli kümede ağ arızası sürerken yeniden bölümleme, her paket tam olarak bir kez.
 - `python -m iha --version`.
+- İngilizce README ([README.en.md](README.en.md)).
+- Masaüstü arayüzü sanal ekranda (Xvfb) test ediliyor: canlı veri, sunucu kartları, shard liderleri, onaylı STOP, CSV kaydı, olay günlüğü. Masaüstü arayüzü bölümlemeli kümede shard liderlerini ve yeniden bölümlemeyi gösteriyor.
 - CI: kapsam raporu (en az %75), CodeQL güvenlik taraması, Dependabot. `pre-commit` yapılandırması.
 
 ## 2.4.0
