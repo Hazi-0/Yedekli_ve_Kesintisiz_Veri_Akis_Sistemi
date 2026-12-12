@@ -357,14 +357,14 @@ class Uygulama(ctk.CTk):
         self._kartlari_guncelle()
         self._gunlugu_guncelle()
 
-        k = m.kume
+        kume = m.kume
         kayit = f"\nKayıt: {self.kaydedici.satir} satır" if self.kaydedici else ""
         self.lbl_istat.configure(
             text=(
                 f"İzlenen İHA: {len(m.ihalar)}   Seçili: {m.secili_iha or '-'}\n"
                 f"Alınan paket: {m.paket}\nAnomalili: {m.anomali}  (kritik {m.kritik})\n"
-                f"Son seq (sunucu): {k.get('son_seq')}\nOnay bekleyen: {k.get('bekleyen', 0)}"
-                f"   Okunmamış: {k.get('okunmamis')}{kayit}"
+                f"Son seq (sunucu): {kume.get('son_seq')}\nOnay bekleyen: {kume.get('bekleyen', 0)}"
+                f"   Okunmamış: {kume.get('okunmamis')}{kayit}"
             )
         )
         self.lbl_durum.configure(text=f"Redis: {m.baglanti_mesaji}")

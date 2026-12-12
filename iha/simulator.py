@@ -77,21 +77,21 @@ def telemetri_uret(
     oturum: str = "",
 ) -> dict[str, Any]:
     """Bir adım telemetri üretir; ``anomali_periyodu`` pakette bir anomali enjekte eder."""
-    rng = rng or random
+    kaynak: Any = rng if rng is not None else random
     t = time.time() if t is None else t
 
     # Hız: referansa 1. dereceden yaklaş + ivme limiti
-    hedef_hiz = 200.0 + 25.0 * math.sin((t - st.t0) / 40.0) + rng.uniform(-5.0, 5.0)
+    hedef_hiz = 200.0 + 25.0 * math.sin((t - st.t0) / 40.0) + kaynak.uniform(-5.0, 5.0)
     hiz_delta = clamp((hedef_hiz - st.hiz) * 0.35, -MAX_IVME * dt, MAX_IVME * dt)
     st.hiz = clamp(st.hiz + hiz_delta, tm.HIZ_MIN, tm.HIZ_MAX)
 
     # İrtifa: referansa yaklaş + tırmanış limiti
-    hedef_irtifa = 3000.0 + 700.0 * math.sin((t - st.t0) / 55.0) + rng.uniform(-30.0, 30.0)
+    hedef_irtifa = 3000.0 + 700.0 * math.sin((t - st.t0) / 55.0) + kaynak.uniform(-30.0, 30.0)
     irtifa_hizi = clamp((hedef_irtifa - st.irtifa) * 0.12, -MAX_TIRMANIS, MAX_TIRMANIS)
     st.irtifa = clamp(st.irtifa + irtifa_hizi * dt, tm.IRTIFA_MIN, tm.IRTIFA_MAX)
 
     # Yön + konum: km/sa -> km -> derece
-    st.heading_deg = (st.heading_deg + rng.uniform(-3.0, 3.0)) % 360.0
+    st.heading_deg = (st.heading_deg + kaynak.uniform(-3.0, 3.0)) % 360.0
     adim_derece = (st.hiz / 3600.0 * dt) / KM_PER_DERECE
     st.x += adim_derece * math.cos(math.radians(st.heading_deg))
     st.y += adim_derece * math.sin(math.radians(st.heading_deg)) / max(0.2, math.cos(math.radians(st.x)))
@@ -104,19 +104,19 @@ def telemetri_uret(
     anomali_nedeni = ""
     if anomali_periyodu > 0 and (seq + anomali_kaydirma) % anomali_periyodu == 0:
         anomali = True
-        secim = rng.choice(ANOMALI_TURLERI)
+        secim = kaynak.choice(ANOMALI_TURLERI)
         if secim == "asiri_ivme":
-            st.hiz = min(tm.HIZ_MAX + 120.0, st.hiz + rng.uniform(60.0, 120.0))
+            st.hiz = min(tm.HIZ_MAX + 120.0, st.hiz + kaynak.uniform(60.0, 120.0))
             anomali_nedeni = "Aşırı ivme/hız sıçraması"
         elif secim == "asiri_tirmanis":
-            st.irtifa = min(tm.IRTIFA_MAX + 2000.0, st.irtifa + rng.uniform(800.0, 2000.0))
+            st.irtifa = min(tm.IRTIFA_MAX + 2000.0, st.irtifa + kaynak.uniform(800.0, 2000.0))
             anomali_nedeni = "Aşırı tırmanış/irtifa sıçraması"
         elif secim == "sensor_sicrama":
-            st.x += rng.uniform(0.2, 0.6)
-            st.y += rng.uniform(0.2, 0.6)
+            st.x += kaynak.uniform(0.2, 0.6)
+            st.y += kaynak.uniform(0.2, 0.6)
             anomali_nedeni = "Konum sensörü sıçraması"
         else:
-            st.batarya = max(0.0, st.batarya - rng.uniform(10.0, 35.0))
+            st.batarya = max(0.0, st.batarya - kaynak.uniform(10.0, 35.0))
             anomali_nedeni = "Batarya değeri beklenmedik düşüş"
 
     paket = {
@@ -229,7 +229,8 @@ class Yayinci:
         except Exception as e:  # noqa: BLE001
             log.warning("Yayın başarısız (%s). %d paket tamponda.", e, len(self.tampon))
             try:
-                self.r.close()
+                if self.r is not None:
+                    self.r.close()
             except Exception:  # noqa: BLE001
                 pass
             self.r = None
