@@ -1,10 +1,13 @@
 name: Yayın
 
-# Bir GitHub sürümü (release) yayımlandığında Docker imajını GHCR'a gönderir:
-#   ghcr.io/<sahip>/iha-yedekli-veri-akisi:<sürüm>, :<ana.ara>, :latest
-# Elle çalıştırıldığında yalnızca :main etiketini günceller.
+# Sürüm yayını:  git tag v2.6.0 && git push origin v2.6.0
+#   1. Docker imajı GHCR'a: ghcr.io/<sahip>/iha-yedekli-veri-akisi:<sürüm>, :<ana.ara>, :latest
+#   2. Notları CHANGELOG.md'den alınan GitHub sürümü (release) oluşturulur.
+# Elle yayımlanan bir sürüm de imajı tetikler. Elle çalıştırıldığında yalnızca :main etiketi güncellenir.
 
 on:
+  push:
+    tags: ["v*.*.*"]
   release:
     types: [published]
   workflow_dispatch:
@@ -21,9 +24,9 @@ jobs:
   imaj:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Sürüm etiketi paket sürümüyle aynı mı?
-        if: github.event_name == 'release'
+        if: github.event_name != 'workflow_dispatch'
         run: |
           etiket="${GITHUB_REF_NAME#v}"
           paket=$(python3 -c "import re;print(re.search(r'__version__ = \"(.+?)\"', open('iha/__init__.py').read()).group(1))")
@@ -45,7 +48,7 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable=${{ github.event_name == 'release' && !github.event.release.prerelease }}
+            type=raw,value=latest,enable=${{ github.event_name != 'workflow_dispatch' && !contains(github.ref_name, '-') }}
             type=raw,value=main,enable=${{ github.event_name == 'workflow_dispatch' }}
       - uses: docker/build-push-action@v6
         with:
@@ -60,3 +63,23 @@ jobs:
         run: |
           etiket=$(echo "${{ steps.meta.outputs.tags }}" | head -n1)
           docker run --rm "$etiket" --version
+
+  surum:
+    needs: imaj
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: GitHub sürümü oluştur
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          surum="${GITHUB_REF_NAME#v}"
+          awk -v b="## $surum" '$0==b{f=1;next} /^## /{f=0} f' CHANGELOG.md > notlar.md
+          imaj="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/iha-yedekli-veri-akisi:$surum"
+          printf '\nDocker: `docker pull %s` (amd64, arm64)\n' "$imaj" >> notlar.md
+          on=""; case "$surum" in *-*) on="--prerelease";; esac
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notlar.md --verify-tag $on
