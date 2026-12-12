@@ -56,6 +56,11 @@ def test_govde_bicimleri():
     b = paketten(sonuc(), "KRITIK")[0]
     assert set(govde("https://hooks.slack.com/services/a/b/c", b)) == {"text"}
     assert set(govde("https://discord.com/api/webhooks/1/x", b)) == {"content"}
+    assert set(govde("https://firma.webhook.office.com/webhookb2/x", b)) == {"text"}
+    # Alan adı yolda ya da başka bir alan adının parçası olarak geçiyorsa tanınmaz.
+    assert "bildirim" in govde("https://kotu.com/hooks.slack.com/x", b)
+    assert "bildirim" in govde("https://hooks.slack.com.kotu.com/x", b)
+    assert "bildirim" in govde("https://notdiscord.com/api/webhooks/1", b)
     genel = govde("https://ornek.com/kanca", b)
     assert genel["bildirim"]["seviye"] == "KRITIK" and genel["bildirim"]["ayrinti"]["iha_id"] == "IHA-1"
 

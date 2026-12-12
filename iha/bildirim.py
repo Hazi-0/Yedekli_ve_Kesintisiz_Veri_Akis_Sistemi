@@ -118,11 +118,18 @@ def paketten(sonuc: dict[str, Any], esik: str) -> list[Bildirim]:
     return out
 
 
+def _alan_adi(host: str, *adlar: str) -> bool:
+    """``host`` verilen alan adlarından biri ya da onların alt alanı mı?"""
+    return any(host == a or host.endswith("." + a) for a in adlar)
+
+
 def govde(url: str, b: Bildirim) -> dict[str, Any]:
     metin = b.duz_metin()
-    if "discord.com/api/webhooks" in url or "discordapp.com/api/webhooks" in url:
+    u = urllib.parse.urlsplit(url)
+    host = (u.hostname or "").lower()
+    if _alan_adi(host, "discord.com", "discordapp.com") and u.path.startswith("/api/webhooks"):
         return {"content": metin[:2000]}
-    if "hooks.slack.com" in url or "office.com" in url or "logic.azure.com" in url:
+    if _alan_adi(host, "hooks.slack.com", "office.com", "logic.azure.com"):
         return {"text": metin}
     return {"text": metin, "bildirim": {"baslik": b.baslik, "seviye": b.seviye, "ayrinti": b.ayrinti}}
 
