@@ -117,6 +117,7 @@ def test_sunucu_bolge_ihlalini_isler(tmp_path, ayarlar, fabrika, r):
             ["YASAK_BOLGE"],
         ]
         assert cikti[-1]["seviye"] == KRITIK
+        assert 'iha_bulgu_toplam{sunucu="sunucu-1",kod="YASAK_BOLGE",seviye="KRITIK"} 1' in s.metrikler()
     finally:
         s.bitir.set()
 
@@ -132,3 +133,38 @@ def test_hatali_bolge_dosyasi_sunucuyu_baslatmaz(tmp_path, ayarlar, fabrika):
 def test_cfg_ortam_degiskeni(monkeypatch):
     monkeypatch.setenv("IHA_BOLGE_DOSYASI", "/tmp/x.json")
     assert cfg.Ayarlar().bolge_dosyasi == "/tmp/x.json"
+
+
+def test_mesafe_ve_tampon():
+    (kare,) = bolgeleri_coz([KARE], varsayilan_tampon_m=1000)
+    assert kare.tampon_m == 1000 and kare.mesafe_m(39.5, 32.5) == 0
+    # Güney kenarına (39.4) 0.005° ≈ 557 m uzakta
+    assert kare.mesafe_m(39.395, 32.5) == pytest.approx(556.6, abs=2)
+    # Köşeye çapraz uzaklık
+    assert kare.mesafe_m(39.395, 32.394) == pytest.approx(
+        ((0.005 * 111.32) ** 2 + (0.006 * 111.32 * 0.7716) ** 2) ** 0.5 * 1000, rel=0.01
+    )
+    assert kare.yakininda(39.395, 32.5) and not kare.yakininda(39.5, 32.5) and not kare.yakininda(39.3, 32.5)
+    # Bölge başına tampon ve izinli bölgede varsayılan 0
+    ozel, alan = bolgeleri_coz([dict(KARE, tampon_m=0), ALAN], varsayilan_tampon_m=1000)
+    assert ozel.tampon_m == 0 and not ozel.yakininda(39.395, 32.5) and alan.tampon_m == 0
+    for kotu in (-1, "x", float("inf")):
+        with pytest.raises(BolgeHatasi):
+            bolgeleri_coz([dict(KARE, tampon_m=kotu)])
+
+
+def test_yaklasma_uyarisi():
+    d = AnomaliDedektoru(bolgeler=bolgeleri_coz([KARE], varsayilan_tampon_m=1000))
+
+    def k(seq, x):
+        return [b.kod for b in d.kontrol(paket(seq, x, 32.5)) if b.kod.startswith(("YASAK", "IZINLI"))]
+
+    assert k(1, 39.38) == []  # ~2.2 km
+    yakin = d.kontrol(paket(2, 39.395, 32.5))
+    assert [b.kod for b in yakin if b.kod.startswith("YASAK")] == ["YASAK_BOLGEYE_YAKLASMA"]
+    assert "557 m" in next(b.mesaj for b in yakin if b.kod == "YASAK_BOLGEYE_YAKLASMA")
+    assert k(3, 39.396) == []  # tamponda kalmak tekrar bildirilmez
+    assert k(4, 39.41) == ["YASAK_BOLGE"]
+    assert k(5, 39.395) == []  # bölgeden çıkıp tampona düşmek yaklaşma değil
+    assert k(6, 39.38) == []
+    assert k(7, 39.395) == ["YASAK_BOLGEYE_YAKLASMA"]  # yeniden yaklaşma

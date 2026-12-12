@@ -134,3 +134,14 @@ def test_rota_projeksiyonu_olcek_ve_yon():
     assert (a1 - a0) < (y0 - y1)
     assert 0 < km_px < 1
     assert rota_projeksiyonu({}, 100, 100) == ({}, 0.0)
+
+
+def test_projeksiyon_rota_ile_tutarli():
+    from iha.arayuz_model import projeksiyon, rota_projeksiyonu
+
+    rotalar = {"IHA-1": [(39.0, 32.0, False), (39.2, 32.3, False)]}
+    donustur, km = projeksiyon(rotalar, 300, 200, kenar=10)
+    proj, km2 = rota_projeksiyonu(rotalar, 300, 200, kenar=10)
+    assert km == km2
+    assert [donustur(x, y) for x, y, _ in rotalar["IHA-1"]] == [(a, b) for a, b, _ in proj["IHA-1"]]
+    assert projeksiyon({}, 300, 200) is None

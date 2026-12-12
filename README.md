@@ -25,7 +25,7 @@ Amaç, komuta-kontrol sistemlerinde verinin nasıl kesintisiz akması gerektiği
 - **Web arayüzü:** `python -m iha web` ile tarayıcıdan canlı izleme (Server-Sent Events): sunucu kartları, grafikler, olay günlüğü, anahtarla korunan komut butonları (CSRF ve DNS rebinding korumalı) ve **harita üzerinde rota** (OpenStreetMap altlığı, Leaflet gömülü). İnternet yoksa ya da `IHA_HARITA_KATMANI=kapali` verilirse çevrimdışı çizime geçer; kendi karo sunucunuz `IHA_HARITA_KATMANI=https://.../{z}/{x}/{y}.png` ile verilebilir. Ek Python bağımlılığı gerektirmez.
 - **Ağ kaosu testi:** `python -m iha kaos` Redis önüne gecikme ekleyen, bağlantıları rastgele koparan ve ağı periyodik olarak bölen bir vekil koyar. Otomatik test bu koşullar altında her paketin tam olarak bir kez işlendiğini doğrular.
 - **Ölçülmüş performans:** `python -m iha yuk` ile yük testi. 4 vCPU'luk tek makinede tek shard saniyede ~8 bin paket işliyor; 4 shard / 4 sunucu 15 bin paket/s'yi 45 ms p95 gecikmeyle karşılıyor. Aşırı yükte paket kaybolmuyor, yalnızca gecikme artıyor. Ayrıntı: [docs/YUK_TESTI.md](docs/YUK_TESTI.md)
-- **İzleme:** Prometheus + Grafana panosu ve uyarı kuralları (lider yok, iki lider, yedek yok, paket kaybı, sık failover) `docker compose --profile izleme up` ile gelir. Arayüzde İHA rotaları harita benzeri bir sekmede çizilir.
+- **İzleme:** Prometheus + Grafana panosu ve uyarı kuralları (lider yok, iki lider, yedek yok, paket kaybı, sık failover, yasak bölge ihlali) `docker compose --profile izleme up` ile gelir. Arayüzde İHA rotaları harita benzeri bir sekmede çizilir.
 - **Operasyon:** `/saglik` ve `/metrikler` (Prometheus) uç noktaları, Docker Compose, terminal izleme aracı, uçuş kaydını dışa aktarma ve yeniden oynatma, Redis Sentinel desteği.
 
 ## Mimari
@@ -175,6 +175,7 @@ Tüm ayarlar ortam değişkenleriyle değiştirilebilir. Tam liste ve açıklama
 | `IHA_HEARTBEAT_S` | `1.0` | Heartbeat / kira yenileme aralığı |
 | `IHA_SHARD_SAYISI` | `1` | Kümenin ilk kurulumundaki shard sayısı; sonra `python -m iha bolumle` ile değişir |
 | `IHA_BOLGE_DOSYASI` | boş | Coğrafi sınırlar (yasak/izinli bölgeler) JSON dosyası |
+| `IHA_BOLGE_TAMPON_M` | `500` | Yasak bölgeye bu kadar metre yaklaşınca erken uyarı |
 | `IHA_WEBHOOK` | boş | Bildirim servisi için webhook adresleri (virgülle ayrılmış) |
 | `IHA_LOG_JSON` | `0` | `1` ise loglar JSON satırları olarak basılır |
 
@@ -191,6 +192,7 @@ Tüm ayarlar ortam değişkenleriyle değiştirilebilir. Tam liste ve açıklama
 | Sıra numarası | Tekrar eden veya sırası bozuk paket | UYARI |
 | İstatistiksel | Hız/irtifa değişiminin EWMA'ya göre z-skoru > 7 | UYARI |
 | Coğrafi sınır | Yasak bölgeye giriş | KRİTİK |
+| Coğrafi sınır | Yasak bölgenin tampon mesafesine (varsayılan 500 m) yaklaşma | UYARI |
 | Coğrafi sınır | İzinli uçuş alanının dışına çıkış | UYARI |
 
 Simülatör 30 pakette bir bilerek anomali enjekte eder. Testler, normal uçuşta hiç yanlış alarm üretilmediğini, enjekte edilen anomalilerin yakalandığını ve istatistiksel katmanın sabit eşiklerin altında kalan ani değişimleri yakaladığını doğrular.
@@ -206,7 +208,9 @@ Bölgeler bir JSON dosyasında tanımlanır, noktalar `[enlem, boylam]` sırası
 ]}
 ```
 
-Sunucular ve web arayüzü aynı dosyayı `IHA_BOLGE_DOSYASI` ile okur. Bulgu yalnızca geçiş anında üretilir: İHA yasak bölgede kaldıkça her pakette tekrar edilmez, çıkıp yeniden girerse yeniden bildirilir. Lider değişiminde yeni sunucu son işlenen konumu sessizce yükler, böylece aynı ihlal iki kez bildirilmez. Hatalı bir dosyada sunucu açıklayıcı bir hatayla başlamayı reddeder.
+Yasak bölgeye girmeden önce, bölgeye `tampon_m` metreden (varsayılan `IHA_BOLGE_TAMPON_M`, 500 m; 0 kapatır) fazla yaklaşıldığında erken uyarı verilir. Bölge başına `"tampon_m": 2000` gibi farklı bir değer yazılabilir.
+
+Sunucular, web arayüzü ve masaüstü arayüzü aynı dosyayı `IHA_BOLGE_DOSYASI` ile okur; bölgeler web haritasında ve her iki arayüzün rota çiziminde gösterilir. Bulgu yalnızca geçiş anında üretilir: İHA yasak bölgede kaldıkça her pakette tekrar edilmez, çıkıp yeniden girerse yeniden bildirilir. Lider değişiminde yeni sunucu son işlenen konumu sessizce yükler, böylece aynı ihlal iki kez bildirilmez. Hatalı bir dosyada sunucu açıklayıcı bir hatayla başlamayı reddeder.
 
 ## Bildirimler
 

@@ -172,7 +172,9 @@ def test_bolgeler_durumda_doner(web, ayarlar, tmp_path):
     ayarlar.bolge_dosyasi = str(dosya)
     url, _ = web()
     d = json.loads(urllib.request.urlopen(url + "/api/durum", timeout=3).read())
-    assert d["bolgeler"] == [{"ad": "<b>X</b>", "tur": "yasak", "poligon": [[39.0, 32.0], [39.0, 33.0], [40.0, 33.0]]}]
+    assert d["bolgeler"] == [
+        {"ad": "<b>X</b>", "tur": "yasak", "poligon": [[39.0, 32.0], [39.0, 33.0], [40.0, 33.0]], "tampon_m": 500.0}
+    ]
     sayfa = urllib.request.urlopen(url + "/", timeout=3).read().decode()
     assert "L.polygon" in sayfa and "textContent" in sayfa
 

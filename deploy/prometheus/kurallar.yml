@@ -42,3 +42,8 @@ groups:
         labels: {seviye: uyari}
         annotations:
           ozet: "Telemetrinin %95'i 1 saniyeden geç işleniyor; sunucu ekleyin veya shard sayısını artırın."
+      - alert: YasakBolgeIhlali
+        expr: sum(increase(iha_bulgu_toplam{kod="YASAK_BOLGE"}[2m])) > 0
+        labels: {seviye: kritik}
+        annotations:
+          ozet: "Bir İHA yasak bölgeye girdi (IHA_BOLGE_DOSYASI)."

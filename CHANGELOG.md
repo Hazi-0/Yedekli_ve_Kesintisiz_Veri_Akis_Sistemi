@@ -2,6 +2,14 @@
 
 Sürüm numaraları [anlamsal sürümlemeye](https://semver.org/lang/tr/) uyar.
 
+## 2.7.0
+
+- Coğrafi sınır: yasak bölgeye girmeden **erken uyarı** (`YASAK_BOLGEYE_YAKLASMA`, UYARI). Tampon mesafesi `IHA_BOLGE_TAMPON_M` (varsayılan 500 m) veya bölge başına `tampon_m`.
+- Prometheus: bulgu koduna ve seviyesine göre `iha_bulgu_toplam{kod,seviye}` sayacı, `YasakBolgeIhlali` uyarı kuralı, Grafana'da "Bulgular" paneli.
+- Masaüstü arayüzünün rota sekmesinde coğrafi bölgeler çiziliyor.
+- Yayın iş akışı: sürüm GitHub arayüzünden notsuz yayımlanırsa notlar CHANGELOG'dan dolduruluyor.
+- CI: `actions/checkout` v7, `actions/setup-python` v7, CodeQL v4; Docker imajı Python 3.13.
+
 ## 2.6.0
 
 - **Coğrafi sınır (geofence):** `IHA_BOLGE_DOSYASI` ile yasak bölgeler ve izinli uçuş alanı. Yasak bölgeye giriş KRİTİK `YASAK_BOLGE`, izinli alanın dışına çıkış UYARI `IZINLI_ALAN_DISI` bulgusu üretir; yalnızca geçişte bildirilir, failover'da tekrarlanmaz. Bölgeler web haritasında ve çevrimdışı çizimde gösterilir. Örnek: [deploy/bolgeler.ornek.json](deploy/bolgeler.ornek.json).

@@ -57,6 +57,12 @@
 - [x] Webhook bildirimleri (Slack / Discord / Teams)
 - [x] Docker imajının GHCR'a çok mimarili yayımlanması
 
+## Tamamlananlar (v2.7)
+
+- [x] Yasak bölgeye yaklaşma (tampon) uyarısı
+- [x] Bulgu koduna göre Prometheus sayacı, yasak bölge uyarı kuralı ve Grafana paneli
+- [x] Masaüstü rota görünümünde coğrafi bölgeler
+
 ## Sıradakiler
 
 - [ ] Masaüstü arayüzde harita altlığı: `tkintermapview` denendi, karo yükleyici iş parçacıkları customtkinter ile birlikte çökmeye (segfault) yol açtığı için eklenmedi; harita web arayüzünde

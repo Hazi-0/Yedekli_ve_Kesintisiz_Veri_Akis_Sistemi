@@ -219,3 +219,5 @@ class Ayarlar:
     shard_sayisi: int = field(default_factory=lambda: max(1, _env_int("IHA_SHARD_SAYISI", 1)))
     # Coğrafi sınırların (yasak/izinli bölgeler) JSON dosyası; boşsa geofence kapalı.
     bolge_dosyasi: str = field(default_factory=lambda: _env_str("IHA_BOLGE_DOSYASI", ""))
+    # Yasak bölgelere bu kadar metre yaklaşınca uyarı (bölgede "tampon_m" yoksa); 0 kapatır.
+    bolge_tampon_m: float = field(default_factory=lambda: _env_float("IHA_BOLGE_TAMPON_M", 500.0))

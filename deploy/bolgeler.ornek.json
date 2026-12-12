@@ -8,6 +8,7 @@
     {
       "ad": "Esenboğa yaklaşma koridoru",
       "tur": "yasak",
+      "tampon_m": 2000,
       "poligon": [[40.02, 32.90], [40.02, 33.08], [40.20, 33.08], [40.20, 32.90]]
     },
     {
