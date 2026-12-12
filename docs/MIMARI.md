@@ -17,6 +17,7 @@
 
 - Bir paket ancak işlendikten sonra onaylanır. Aktif sunucu okuduğu ama onaylamadığı paketlerle ölürse, bu paketler tüketici grubunun bekleyen (PEL) listesinde kalır.
 - Yeni lider göreve başlar başlamaz `XAUTOCLAIM` ile belirli süredir boşta olan bekleyen paketleri sahiplenir ve işler, ardından kaldığı yerden yeni paketleri okur. Ayrıca liderken her 5 saniyede bir sahipsiz paket kontrolü yapar.
+- Ham telemetri stream'i yalnızca işlenip onaylanan kısım kadar kırpılır (`XTRIM MINID`). İşleme geride kalsa bile okunmamış paket silinmez; stream bir tampon gibi büyür ve sunucular yetişince erir. Üreticinin `MAXLEN` sınırı (`IHA_TELEMETRI_UST_SINIR`) yalnızca hiç sunucu yokken belleği korumak içindir.
 - Yeni lider dedektörünü `iha:islenmis` Stream'indeki son kayıtla başlatır. Bu sayede devralmadan sonra sahte "kayıp paket" alarmı oluşmaz, gerçek boşluklar ise yakalanır.
 - Simülatör Redis'e ulaşamazsa paketleri yerelde (varsayılan 3600 paket) tamponlar ve bağlantı dönünce aynı sırayla gönderir.
 

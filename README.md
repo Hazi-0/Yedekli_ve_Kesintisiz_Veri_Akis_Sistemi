@@ -17,6 +17,7 @@ Amaç, komuta-kontrol sistemlerinde verinin nasıl kesintisiz akması gerektiği
 - **Arayüz:** sunucuların gerçek rolleri, sistem modu (NORMAL / YEDEKSİZ / DEGRADE / DURDURULDU), canlı grafikler, olay günlüğü, onaylı acil STOP, failover tatbikatı, CSV uçuş kaydı. Hiç sunucu kalmasa bile arayüz ham veriyi kendisi doğrulamaya devam eder.
 - **Web arayüzü:** `python -m iha web` ile tarayıcıdan canlı izleme (Server-Sent Events): sunucu kartları, grafikler, olay günlüğü, anahtarla korunan komut butonları ve **harita üzerinde rota** (OpenStreetMap altlığı, Leaflet gömülü). İnternet yoksa ya da `IHA_HARITA_KATMANI=kapali` verilirse çevrimdışı çizime geçer; kendi karo sunucunuz `IHA_HARITA_KATMANI=https://.../{z}/{x}/{y}.png` ile verilebilir. Ek Python bağımlılığı gerektirmez.
 - **Ağ kaosu testi:** `python -m iha kaos` Redis önüne gecikme ekleyen, bağlantıları rastgele koparan ve ağı periyodik olarak bölen bir vekil koyar. Otomatik test bu koşullar altında her paketin tam olarak bir kez işlendiğini doğrular.
+- **Ölçülmüş performans:** `python -m iha yuk` ile yük testi. 4 vCPU'luk tek makinede tek shard saniyede ~8 bin paket işliyor; 4 shard / 4 sunucu 15 bin paket/s'yi 45 ms p95 gecikmeyle karşılıyor. Aşırı yükte paket kaybolmuyor, yalnızca gecikme artıyor. Ayrıntı: [docs/YUK_TESTI.md](docs/YUK_TESTI.md)
 - **İzleme:** Prometheus + Grafana panosu ve uyarı kuralları (lider yok, iki lider, yedek yok, paket kaybı, sık failover) `docker compose --profile izleme up` ile gelir. Arayüzde İHA rotaları harita benzeri bir sekmede çizilir.
 - **Operasyon:** `/saglik` ve `/metrikler` (Prometheus) uç noktaları, Docker Compose, terminal izleme aracı, uçuş kaydını dışa aktarma ve yeniden oynatma, Redis Sentinel desteği.
 
@@ -92,6 +93,8 @@ Hepsi `python -m iha <komut>` ile de çalışır:
 | `guvenlik --cikti guvenlik [--tls] [--docker]` | Rol başına ACL kullanıcıları, parolalar ve TLS sertifikaları üretir |
 | `kaos --hedef 127.0.0.1:6379 --dinle 127.0.0.1:6380 [--gecikme-ms 20] [--kopar-olasilik 0.05] [--bolunme 30:5]` | Redis önünde ağ arızası enjekte eden vekil |
 | `kayit disa-aktar ucus.csv` / `kayit oynat ucus.csv [--hiz 5]` | İşlenmiş akışı CSV'ye yaz / kaydı yeniden oynat |
+| `bolumle --sayi 8 [--bekle 60]` / `bolumle --durum` | Çalışan kümede shard sayısını değiştirir |
+| `yuk --iha 40 --hiz 6000 --sure 10 [--json]` | Yük testi: işlenme hızı, kayıp/tekrar ve uçtan uca gecikme ([sonuçlar](docs/YUK_TESTI.md)) |
 
 ## Güvenlik (Redis ACL + TLS)
 
@@ -177,9 +180,10 @@ Simülatör 30 pakette bir bilerek anomali enjekte eder. Testler, normal uçuşt
 pip install -r requirements-dev.txt
 pytest            # birim testleri + (redis-server kuruluysa) kill -9 kaos testi
 ruff check .
+mypy              # tip denetimi
 ```
 
-CI, her push ve PR'da Python 3.10, 3.12 ve 3.13 üzerinde testleri ve lint'i çalıştırır.
+CI, her push ve PR'da Python 3.10, 3.12 ve 3.13 üzerinde testleri, lint'i ve tip denetimini çalıştırır.
 
 ## Proje yapısı
 
@@ -197,6 +201,9 @@ iha/
   arayuz_model.py    arayüzün GUI'den bağımsız mantığı
   web.py, web_static/  tarayıcı arayüzü (SSE)
   kaos.py            ağ arızası enjekte eden vekil
+  bolumle.py         çalışan kümede shard sayısını değiştirme
+  yuk.py             yük testi
+  metrik.py          Prometheus histogramı
 deploy/              Prometheus, uyarı kuralları, Grafana panosu
 arayuz.py, iha_simulator.py, server.py   geriye dönük uyumlu giriş noktaları
 tests/               pytest testleri

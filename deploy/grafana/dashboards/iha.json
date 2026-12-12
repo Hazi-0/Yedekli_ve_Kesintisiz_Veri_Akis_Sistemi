@@ -369,6 +369,147 @@
         "overrides": []
       },
       "options": {}
+    },
+    {
+      "id": 11,
+      "title": "Uçtan uca gecikme",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "iha-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(iha_uctan_uca_gecikme_saniye_bucket[1m])))",
+          "legendFormat": "p50"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(iha_uctan_uca_gecikme_saniye_bucket[1m])))",
+          "legendFormat": "p95"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(iha_uctan_uca_gecikme_saniye_bucket[1m])))",
+          "legendFormat": "p99"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 12,
+      "title": "Sunucu başına lider shard",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "iha-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 25,
+        "w": 6,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "iha_lider_shard",
+          "legendFormat": "{{sunucu}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "pps"
+        },
+        "overrides": []
+      },
+      "options": {}
+    },
+    {
+      "id": 13,
+      "title": "Bölümleme",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "iha-prometheus"
+      },
+      "gridPos": {
+        "x": 18,
+        "y": 25,
+        "w": 6,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "max(iha_shard_sayisi)",
+          "legendFormat": "shard"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "max(iha_bolumleme_nesli)",
+          "legendFormat": "nesil"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "max(iha_bolumleme_gecis)",
+          "legendFormat": "geçiş sürüyor"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "textMode": "name",
+        "colorMode": "background",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        }
+      }
     }
   ]
 }
