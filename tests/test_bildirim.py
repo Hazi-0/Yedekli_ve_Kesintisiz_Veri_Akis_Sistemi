@@ -181,3 +181,13 @@ def test_deneme_komutu(alici, capsys):
     with pytest.raises(SystemExit) as e:
         main(["--webhook", url, "--dene"])
     assert e.value.code == 0 and "Deneme" in gelenler[0]["text"]
+
+
+def test_sessiz_iha_olayi_varsayilan_olarak_bildirilir():
+    from iha.bildirim import VARSAYILAN_OLAYLAR
+
+    izinli = set(VARSAYILAN_OLAYLAR.split(","))
+    b = olaydan({"tur": "IHA_SESSIZ", "sunucu": "s1", "mesaj": "IHA-2: 6 sn'dir telemetri gelmiyor"}, izinli)
+    assert b is not None and b.seviye == "KRITIK"
+    d = olaydan({"tur": "IHA_DONDU", "sunucu": "s1", "mesaj": "IHA-2: telemetri yeniden geliyor"}, izinli)
+    assert d is not None and d.seviye == "BILGI" and d.duz_metin().startswith("🔵")

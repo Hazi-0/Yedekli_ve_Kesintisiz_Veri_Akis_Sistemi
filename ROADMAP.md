@@ -63,6 +63,7 @@
 - [x] Bulgu koduna göre Prometheus sayacı, yasak bölge uyarı kuralı ve Grafana paneli
 - [x] Masaüstü rota görünümünde coğrafi bölgeler
 - [x] Eve dönüş menzili tahmini ve uyarısı
+- [x] İHA bağlantı kopması (telemetri kesilmesi) tespiti
 
 ## Sıradakiler
 

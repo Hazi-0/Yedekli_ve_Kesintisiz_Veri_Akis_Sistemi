@@ -63,6 +63,8 @@ OLAY_RENK = {
     "LIDER": "#34C759",
     "DENGELEME": "#64B5F6",
     "BOLUMLEME": "#BF5AF2",
+    "IHA_SESSIZ": "#FF453A",
+    "IHA_DONDU": "#34C759",
 }
 
 
@@ -204,6 +206,8 @@ def lider_metni(kume: dict[str, Any]) -> str:
     b = kume.get("bolumleme") or {}
     if b.get("durum") == "GECIS":
         metin += f"  (yeniden bölümleme: {b.get('onceki_sayi')} → {kume.get('shard_sayisi')})"
+    if kume.get("sessiz_ihalar"):
+        metin += f"  ⚠ Veri gelmiyor: {', '.join(kume['sessiz_ihalar'])}"
     return metin
 
 
