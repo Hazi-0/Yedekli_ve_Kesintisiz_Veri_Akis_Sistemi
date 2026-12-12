@@ -2,6 +2,10 @@
 
 Sürüm numaraları [anlamsal sürümlemeye](https://semver.org/lang/tr/) uyar.
 
+## Yayımlanmadı
+
+- **İHA yakınlaşma uyarısı:** Redis GEO ile shard'lar arası çarpışma riski tespiti (`IHA_YAKINLIK_M`, `IHA_YAKINLIK_IRTIFA_M`), `YAKINLIK` olayı, `iha_yakinlik_toplam` metriği, `IhaYakinlasmasi` alarm kuralı, bildirim servisinde varsayılan olay.
+
 ## 2.7.0
 
 - **Uçuş raporu** `python -m iha rapor`: işlenmiş akıştan veya CSV kaydından tek dosyalık, çevrimdışı açılan HTML rapor (rota ve bölgeler, özet kutuları, irtifa/batarya/hız grafikleri, bulgu dağılımı, son anomaliler); `--json` ile özet. Web arayüzünde "Uçuş raporu" ve "CSV kaydı" indirme düğmeleri (`/api/rapor.html`, `/api/kayit.csv`).

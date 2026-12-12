@@ -158,3 +158,54 @@ def test_eski_surumun_shard_sayisi_tasinir(ayarlar, fabrika, r):
     s = Sunucu("sunucu-1", ayarlar, fabrika)
     s.adim()
     assert len(s.shardlar) == 3 and cfg.duzen_oku(r).sayi == 3
+
+
+def _yakinlik_olaylari(r):
+    from iha.izleme import olay_gecmisi
+
+    return [o for o in olay_gecmisi(r, 200) if o["tur"] == "YAKINLIK"]
+
+
+def _konumlu(r, iha, seq, x, y, irtifa=3000.0, ts=None):
+    v = {"ts": float(seq) if ts is None else ts, "seq": seq, "hiz": 200.0, "irtifa": irtifa, "batarya": 80.0}
+    v.update(x=x, y=y, iha_id=iha, oturum="o1")
+    r.xadd(cfg.telemetri_stream(iha, N), {"veri": json.dumps(v)})
+
+
+def test_farkli_shardlardaki_ihalarin_yakinligi_bir_kez_bildirilir(shard_ayarlar, fabrika, r):
+    a, b = "IHA-1", next(i for i in IHALAR if cfg.shard_no(i, N) != cfg.shard_no("IHA-1", N))
+    c = next(i for i in IHALAR if i not in (a, b))
+    sunucular = [Sunucu(f"s{k}", shard_ayarlar, fabrika) for k in range(2)]
+    calistir(sunucular, 1.0)
+    assert all(s.lider_shardlar for s in sunucular)
+    # a ile b 0.001° boylam (~86 m) arayla aynı irtifada; c 2 km uzakta; ayrıca a'nın 50 m
+    # yakınında ama 500 m yukarıda bir İHA (dikey ayrım yeterli).
+    d = next(i for i in IHALAR if i not in (a, b, c))
+    for seq in (1, 2, 3):
+        _konumlu(r, a, seq, 39.5, 32.5)
+        _konumlu(r, b, seq, 39.5, 32.501)
+        _konumlu(r, c, seq, 39.52, 32.5)
+        _konumlu(r, d, seq, 39.5004, 32.5, irtifa=3500.0)
+        calistir(sunucular, 0.4)
+        for s in sunucular:
+            for sh in s.shardlar:
+                sh.son_yakinlik.clear()  # testte 1 sn sınırını beklememek için
+    olaylar = _yakinlik_olaylari(r)
+    assert len(olaylar) == 1, olaylar
+    assert olaylar[0]["ihalar"] == sorted([a, b]) and 80 <= olaylar[0]["mesafe_m"] <= 95
+    assert sum(s.yakinlik_sayisi for s in sunucular) == 1
+    assert any("iha_yakinlik_toplam" in s.metrikler() for s in sunucular)
+
+
+def test_eski_konumla_yakinlik_bildirilmez(shard_ayarlar, fabrika, r):
+    s = Sunucu("s0", shard_ayarlar, fabrika)
+    calistir([s], 0.5)
+    _konumlu(r, "IHA-1", 1, 39.5, 32.5, ts=1000.0)
+    calistir([s], 0.3)
+    _konumlu(r, "IHA-2", 1, 39.5, 32.5005, ts=1100.0)  # komşunun son konumu 100 sn eski
+    calistir([s], 0.3)
+    assert _yakinlik_olaylari(r) == []
+    shard_ayarlar.yakinlik_m = 0  # kapalıyken konum da yazılmaz
+    _konumlu(r, "IHA-3", 1, 10.0, 10.0)
+    calistir([s], 0.3)
+    assert r.geopos(cfg.ANAHTAR_KONUM, "IHA-3") == [None]

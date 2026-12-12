@@ -63,6 +63,26 @@ TEKRAR_TTL_S = 24 * 3600
 GECIKME_UST_SINIR_S = 3600.0
 
 
+# Yakınlık: komşunun konumu bundan eskiyse karşılaştırılmaz; aynı çift bu süre
+# boyunca yeniden bildirilmez (yakın kaldıkça uzar).
+YAKINLIK_TAZELIK_S = 5.0
+YAKINLIK_SURE_S = 30
+
+
+def _konum(veri: Any) -> tuple[float, float] | None:
+    """Geçerli (enlem, boylam) ya da None; Redis GEO enlem sınırı ±85.05."""
+    if not isinstance(veri, dict):
+        return None
+    try:
+        x, y = float(veri["x"]), float(veri["y"])
+        float(veri["irtifa"]), float(veri["ts"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (-85.05 <= x <= 85.05 and -180 <= y <= 180):
+        return None
+    return x, y
+
+
 def bulgular_format(bulgular: list[Any]) -> bool:
     return any(b.kod == "FORMAT" for b in bulgular)
 
@@ -129,6 +149,7 @@ class Shard:
         self.son_kirpma = 0.0
         # Bağlantı izleme: İHA -> son paketin işlendiği an (monotonic); sessiz kalanlar
         self.son_gorulme: dict[str, float] = {}
+        self.son_yakinlik: dict[str, float] = {}  # İHA -> son yakınlık sorgusu (monotonic)
         self.sessiz: set[str] = set()
 
     @property
@@ -268,6 +289,67 @@ class Shard:
                 mesaj = f"{iha}: {gecen:.0f} sn'dir telemetri gelmiyor (bağlantı kopmuş olabilir)"
                 log.warning(mesaj)
                 olay_yayinla(self.r, "IHA_SESSIZ", self.s.id, mesaj, iha_id=iha, sure_s=round(gecen, 1))
+
+    def _yakinlik_kontrol(self, yazilacak: list[tuple[str, dict[str, Any] | None, str]]) -> None:
+        """İşlenen İHA'ların yakınında (tüm shard'lar dahil) başka İHA var mı?
+
+        Konumlar Redis GEO kümesinde tutulduğundan farklı sunucuların işlediği
+        İHA'lar da karşılaştırılır. Aynı çift, yakın kaldığı sürece bir kez
+        bildirilir (Redis'te süreli anahtar; iki tarafın lideri de görse tek olay).
+        """
+        s = self.s
+        esik_m = s.ayarlar.yakinlik_m
+        if esik_m <= 0 or self.r is None:
+            return
+        son: dict[str, dict[str, Any]] = {}
+        for _, c, _ in yazilacak:
+            if c is not None and _konum(c["veri"]) is not None:
+                son[c["iha_id"]] = c["veri"]
+        simdi = time.monotonic()
+        for iha, veri in son.items():
+            if simdi - self.son_yakinlik.get(iha, 0.0) < 1.0:
+                continue
+            self.son_yakinlik[iha] = simdi
+            try:
+                komsular = self.r.geosearch(
+                    cfg.ANAHTAR_KONUM, longitude=veri["y"], latitude=veri["x"], radius=esik_m, unit="m", withdist=True
+                )
+                komsular = [(k, float(d)) for k, d in komsular if k != iha]
+                if not komsular:
+                    continue
+                bilgiler = self.r.hmget(cfg.ANAHTAR_KONUM_BILGI, [k for k, _ in komsular])
+            except Exception as e:  # noqa: BLE001
+                if "unknown command" in str(e).lower():
+                    log.warning("Redis GEOSEARCH desteklemiyor (6.2+ gerekir); yakınlık tespiti kapatıldı.")
+                    s.ayarlar.yakinlik_m = 0
+                    return
+                raise
+            for (komsu, mesafe), ham in zip(komsular, bilgiler, strict=True):
+                try:
+                    bilgi = json.loads(ham or "{}")
+                    irtifa_farki = abs(float(bilgi["irtifa"]) - float(veri["irtifa"]))
+                    yas = abs(float(bilgi["ts"]) - float(veri["ts"]))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if irtifa_farki > s.ayarlar.yakinlik_irtifa_m or yas > YAKINLIK_TAZELIK_S:
+                    continue
+                a, b = sorted((iha, komsu))
+                anahtar = f"{cfg.ONEK_YAKINLIK}{a}|{b}"
+                if self.r.set(anahtar, s.id, nx=True, ex=YAKINLIK_SURE_S):
+                    s.yakinlik_sayisi += 1
+                    mesaj = f"{a} ile {b} çok yakın: {mesafe:.0f} m yatay, {irtifa_farki:.0f} m dikey"
+                    log.warning(mesaj)
+                    olay_yayinla(
+                        self.r,
+                        "YAKINLIK",
+                        s.id,
+                        mesaj,
+                        ihalar=[a, b],
+                        mesafe_m=round(mesafe, 1),
+                        irtifa_farki_m=round(irtifa_farki, 1),
+                    )
+                else:
+                    self.r.expire(anahtar, YAKINLIK_SURE_S)  # hâlâ yakın: yeniden bildirme
 
     def _goruldu(self, ihalar: set[str]) -> None:
         simdi = time.monotonic()
@@ -442,6 +524,14 @@ class Shard:
                         if "seq" in veri:
                             pipe.set(cfg.ANAHTAR_SON_SEQ, veri["seq"])
                             pipe.hset(cfg.ANAHTAR_SON_SEQ_IHA, cikti["iha_id"], veri["seq"])
+                            konum = _konum(veri)
+                            if konum is not None and s.ayarlar.yakinlik_m > 0:
+                                pipe.geoadd(cfg.ANAHTAR_KONUM, [konum[1], konum[0], cikti["iha_id"]])
+                                pipe.hset(
+                                    cfg.ANAHTAR_KONUM_BILGI,
+                                    cikti["iha_id"],
+                                    json.dumps({"irtifa": veri["irtifa"], "ts": veri["ts"]}),
+                                )
                     pipe.xack(self.a.stream, cfg.TUKETICI_GRUBU, mesaj_id)
                 for anahtar, seqler in yeni.items():
                     pipe.zadd(anahtar, {str(sq): sq for sq in seqler})
@@ -456,6 +546,7 @@ class Shard:
             return False
         s.islenen += sum(1 for _, c, _ in yazilacak if c is not None)
         self._goruldu({c["iha_id"] for _, c, _ in yazilacak if c is not None and "seq" in c["veri"]})
+        self._yakinlik_kontrol(yazilacak)
         for _, c, _ in yazilacak:
             if c is None:
                 continue
@@ -571,6 +662,7 @@ class Sunucu:
         self.anomali_sayisi = 0
         # (bulgu kodu, seviye) -> sayı; Prometheus'ta iha_bulgu_toplam
         self.bulgu_sayaci: dict[tuple[str, str], int] = {}
+        self.yakinlik_sayisi = 0
         self.liderlik_sayisi = 0
         self.sahiplenilen = 0
         self.reddedilen_yazma = 0
@@ -1039,6 +1131,9 @@ class Sunucu:
             f"iha_islenen_paket_toplam{{{etiket}}} {self.islenen}",
             "# TYPE iha_anomali_toplam counter",
             f"iha_anomali_toplam{{{etiket}}} {self.anomali_sayisi}",
+            "# HELP iha_yakinlik_toplam Bildirilen İHA'lar arası tehlikeli yakınlaşma sayısı",
+            "# TYPE iha_yakinlik_toplam counter",
+            f"iha_yakinlik_toplam{{{etiket}}} {self.yakinlik_sayisi}",
             "# HELP iha_bulgu_toplam Anomali bulguları, koda ve seviyeye göre",
             "# TYPE iha_bulgu_toplam counter",
             *(
