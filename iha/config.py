@@ -55,6 +55,9 @@ ANAHTAR_SUNUCU_ONEK = "iha:sunucu:"
 ANAHTAR_SUNUCU_KUMESI = "iha:sunucular"
 ANAHTAR_SISTEM_DURUMU = "iha:sistem_durumu"  # "CALISIYOR" | "DURDURULDU"
 ANAHTAR_SESSIZ = "iha:sessiz"  # şu an veri gelmeyen İHA'lar (set)
+ANAHTAR_KONUM = "iha:konum"  # İHA'ların son konumu (GEO), yakınlık tespiti için
+ANAHTAR_KONUM_BILGI = "iha:konum_bilgi"  # İHA -> {"irtifa", "ts"} (hash)
+ONEK_YAKINLIK = "iha:yakinlik:"  # aynı çift için tekrar bildirmeyi önleyen anahtarlar
 ANAHTAR_LIDER_BILGI = "iha:lider_bilgi"
 # Eski sürümlerin yazdığı shard sayısı (yalnızca ilk geçişte okunur).
 ANAHTAR_SHARD_SAYISI = "iha:shard_sayisi"
@@ -221,6 +224,9 @@ class Ayarlar:
     # Coğrafi sınırların (yasak/izinli bölgeler) JSON dosyası; boşsa geofence kapalı.
     # Bir İHA'dan bu kadar saniye paket gelmezse IHA_SESSIZ olayı (0 = kapalı).
     iha_sessiz_s: float = field(default_factory=lambda: _env_float("IHA_SESSIZ_S", 5.0))
+    # İki İHA yatayda bu kadar metreden ve dikeyde yakinlik_irtifa_m'den yakınsa YAKINLIK olayı (0 = kapalı).
+    yakinlik_m: float = field(default_factory=lambda: _env_float("IHA_YAKINLIK_M", 300.0))
+    yakinlik_irtifa_m: float = field(default_factory=lambda: _env_float("IHA_YAKINLIK_IRTIFA_M", 100.0))
     bolge_dosyasi: str = field(default_factory=lambda: _env_str("IHA_BOLGE_DOSYASI", ""))
     # Yasak bölgelere bu kadar metre yaklaşınca uyarı (bölgede "tampon_m" yoksa); 0 kapatır.
     bolge_tampon_m: float = field(default_factory=lambda: _env_float("IHA_BOLGE_TAMPON_M", 500.0))

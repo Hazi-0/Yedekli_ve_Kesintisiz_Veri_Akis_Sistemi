@@ -47,3 +47,8 @@ groups:
         labels: {seviye: kritik}
         annotations:
           ozet: "Bir İHA yasak bölgeye girdi (IHA_BOLGE_DOSYASI)."
+      - alert: IhaYakinlasmasi
+        expr: sum(increase(iha_yakinlik_toplam[2m])) > 0
+        labels: {seviye: kritik}
+        annotations:
+          ozet: "İki İHA tehlikeli biçimde yakınlaştı (IHA_YAKINLIK_M / IHA_YAKINLIK_IRTIFA_M)."

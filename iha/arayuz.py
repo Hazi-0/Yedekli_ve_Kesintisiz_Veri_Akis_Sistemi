@@ -65,6 +65,7 @@ OLAY_RENK = {
     "BOLUMLEME": "#BF5AF2",
     "IHA_SESSIZ": "#FF453A",
     "IHA_DONDU": "#34C759",
+    "YAKINLIK": "#FF453A",
 }
 
 

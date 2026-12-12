@@ -21,6 +21,7 @@ Amaç, komuta-kontrol sistemlerinde verinin nasıl kesintisiz akması gerektiği
 - **Çok katmanlı anomali tespiti:** sınır kontrolü, değişim hızı, konum sıçraması (haversine), batarya davranışı, kayıp/tekrar/sırası bozuk paket, düşük batarya ve EWMA z-skoru ile istatistiksel tespit.
 - **Coğrafi sınır (geofence):** `IHA_BOLGE_DOSYASI` ile verilen yasak bölgelere girişte KRİTİK, izinli uçuş alanının dışına çıkışta UYARI üretilir; bölgeler web haritasında çizilir. Ayrıntı aşağıda.
 - **Bağlantı kopması tespiti:** Bir İHA'dan `IHA_SESSIZ_S` (varsayılan 5 sn) boyunca telemetri gelmezse `IHA_SESSIZ` olayı üretilir, veri dönünce `IHA_DONDU`. Durum Redis'te tutulduğundan failover'da tekrar bildirilmez; acil STOP ve yeniden bölümleme sırasında bekletilir. Arayüzlerde "⚠ Veri gelmiyor: IHA-2" olarak görünür.
+- **İHA yakınlaşma uyarısı:** Her İHA'nın son konumu Redis GEO kümesine yazılır; iki İHA `IHA_YAKINLIK_M` (300 m) yatay ve `IHA_YAKINLIK_IRTIFA_M` (100 m) dikey mesafeden yakına gelirse `YAKINLIK` olayı üretilir. Farklı shard'lardaki İHA'lar arasında da çalışır, aynı çift için 30 sn içinde bir kez bildirilir. Redis 6.2+ (GEOSEARCH) gerekir.
 - **Uçuş raporu:** `python -m iha rapor` işlenmiş akıştan ya da CSV kaydından her İHA için süre, mesafe, hız/irtifa/batarya özeti, kayıp paket, bulgu dağılımı, rota (bölgelerle) ve grafikler içeren, dış kaynak kullanmayan tek bir HTML üretir. Aynı rapor ve CSV kaydı web arayüzünden tek tıkla indirilebilir.
 - **Bildirimler:** `python -m iha bildirim` kritik anomalileri ve failover/STOP/bölümleme olaylarını Slack, Discord, Microsoft Teams veya herhangi bir webhook'a iletir. Aynı bildirim belirli aralıkta bir kez gider; birden fazla bildirim süreci çalışsa da tekrar olmaz.
 - **Arayüz:** sunucuların gerçek rolleri, sistem modu (NORMAL / YEDEKSİZ / DEGRADE / DURDURULDU), canlı grafikler, olay günlüğü, onaylı acil STOP, failover tatbikatı, CSV uçuş kaydı. Hiç sunucu kalmasa bile arayüz ham veriyi kendisi doğrulamaya devam eder.
@@ -179,6 +180,8 @@ Tüm ayarlar ortam değişkenleriyle değiştirilebilir. Tam liste ve açıklama
 | `IHA_SHARD_SAYISI` | `1` | Kümenin ilk kurulumundaki shard sayısı; sonra `python -m iha bolumle` ile değişir |
 | `IHA_BOLGE_DOSYASI` | boş | Coğrafi sınırlar (yasak/izinli bölgeler) JSON dosyası |
 | `IHA_SESSIZ_S` | `5` | Bu kadar saniye telemetri gelmeyen İHA için `IHA_SESSIZ` olayı (0 = kapalı) |
+| `IHA_YAKINLIK_M` | `300` | İki İHA arası yatay yakınlaşma eşiği, metre (0 = kapalı) |
+| `IHA_YAKINLIK_IRTIFA_M` | `100` | Yakınlaşma için azami irtifa farkı, metre |
 | `IHA_BOLGE_TAMPON_M` | `500` | Yasak bölgeye bu kadar metre yaklaşınca erken uyarı |
 | `IHA_WEBHOOK` | boş | Bildirim servisi için webhook adresleri (virgülle ayrılmış) |
 | `IHA_LOG_JSON` | `0` | `1` ise loglar JSON satırları olarak basılır |
