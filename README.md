@@ -21,6 +21,7 @@ Amaç, komuta-kontrol sistemlerinde verinin nasıl kesintisiz akması gerektiği
 - **Çok katmanlı anomali tespiti:** sınır kontrolü, değişim hızı, konum sıçraması (haversine), batarya davranışı, kayıp/tekrar/sırası bozuk paket, düşük batarya ve EWMA z-skoru ile istatistiksel tespit.
 - **Coğrafi sınır (geofence):** `IHA_BOLGE_DOSYASI` ile verilen yasak bölgelere girişte KRİTİK, izinli uçuş alanının dışına çıkışta UYARI üretilir; bölgeler web haritasında çizilir. Ayrıntı aşağıda.
 - **Bağlantı kopması tespiti:** Bir İHA'dan `IHA_SESSIZ_S` (varsayılan 5 sn) boyunca telemetri gelmezse `IHA_SESSIZ` olayı üretilir, veri dönünce `IHA_DONDU`. Durum Redis'te tutulduğundan failover'da tekrar bildirilmez; acil STOP ve yeniden bölümleme sırasında bekletilir. Arayüzlerde "⚠ Veri gelmiyor: IHA-2" olarak görünür.
+- **Uçuş raporu:** `python -m iha rapor` işlenmiş akıştan ya da CSV kaydından her İHA için süre, mesafe, hız/irtifa/batarya özeti, kayıp paket, bulgu dağılımı, rota (bölgelerle) ve grafikler içeren, dış kaynak kullanmayan tek bir HTML üretir.
 - **Bildirimler:** `python -m iha bildirim` kritik anomalileri ve failover/STOP/bölümleme olaylarını Slack, Discord, Microsoft Teams veya herhangi bir webhook'a iletir. Aynı bildirim belirli aralıkta bir kez gider; birden fazla bildirim süreci çalışsa da tekrar olmaz.
 - **Arayüz:** sunucuların gerçek rolleri, sistem modu (NORMAL / YEDEKSİZ / DEGRADE / DURDURULDU), canlı grafikler, olay günlüğü, onaylı acil STOP, failover tatbikatı, CSV uçuş kaydı. Hiç sunucu kalmasa bile arayüz ham veriyi kendisi doğrulamaya devam eder.
 - **Web arayüzü:** `python -m iha web` ile tarayıcıdan canlı izleme (Server-Sent Events): sunucu kartları, grafikler, olay günlüğü, anahtarla korunan komut butonları (CSRF ve DNS rebinding korumalı) ve **harita üzerinde rota** (OpenStreetMap altlığı, Leaflet gömülü). İnternet yoksa ya da `IHA_HARITA_KATMANI=kapali` verilirse çevrimdışı çizime geçer; kendi karo sunucunuz `IHA_HARITA_KATMANI=https://.../{z}/{x}/{y}.png` ile verilebilir. Ek Python bağımlılığı gerektirmez.
@@ -111,6 +112,7 @@ Hepsi `python -m iha <komut>` ile de çalışır:
 | `kaos --hedef 127.0.0.1:6379 --dinle 127.0.0.1:6380 [--gecikme-ms 20] [--kopar-olasilik 0.05] [--bolunme 30:5]` | Redis önünde ağ arızası enjekte eden vekil |
 | `kayit disa-aktar ucus.csv` / `kayit oynat ucus.csv [--hiz 5]` | İşlenmiş akışı CSV'ye yaz / kaydı yeniden oynat |
 | `bolumle --sayi 8 [--bekle 60]` / `bolumle --durum` | Çalışan kümede shard sayısını değiştirir |
+| `rapor [--csv ucus.csv] [--iha IHA-1] [--cikti rapor.html] [--json]` | Uçuş sonrası tek dosyalık HTML rapor: rota ve bölgeler, özet, grafikler, anomaliler ([örnek](docs/rapor.png)) |
 | `bildirim [--webhook URL] [--seviye KRITIK\|UYARI\|KAPALI] [--aralik 60] [--dene]` | Kritik anomali ve küme olaylarını webhook'lara bildirir |
 | `yuk --iha 40 --hiz 6000 --sure 10 [--json]` | Yük testi: işlenme hızı, kayıp/tekrar ve uçtan uca gecikme ([sonuçlar](docs/YUK_TESTI.md)) |
 
@@ -250,6 +252,7 @@ iha/
   anomali.py         çok katmanlı anomali dedektörü
   bolge.py           coğrafi sınırlar (nokta-poligon, bölge dosyası)
   bildirim.py        Slack/Discord/Teams webhook bildirimleri
+  rapor.py           uçuş sonrası HTML rapor
   simulator.py       uçuş modeli, yayıncı + tampon, STOP dinleyici
   sunucu.py          lider seçimi, heartbeat, stream işleme, failover, sağlık/metrik
   izleme.py          küme durumu + terminal izleyici

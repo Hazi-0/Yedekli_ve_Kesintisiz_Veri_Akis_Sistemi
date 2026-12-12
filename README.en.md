@@ -77,6 +77,7 @@ All run as `python -m iha <command>`:
 | `komut stop` / `devam` / `devret` | Emergency stop, resume, manual failover |
 | `bolumle --sayi N` | Change the shard count of a running cluster |
 | `yuk` | Load test: throughput, loss/duplicates, end-to-end latency |
+| `rapor` | Post-flight self-contained HTML report (route with zones, summary, charts, anomalies) |
 | `bildirim` | Webhook notifications (Slack/Discord/Teams) for critical anomalies and cluster events |
 | `kaos` | Network-fault-injecting proxy in front of Redis |
 | `guvenlik` | Generate ACL users, passwords and TLS certificates |

@@ -16,6 +16,7 @@ KOMUTLAR = {
     "bolumle": ("iha.bolumle", "Çalışan kümede shard sayısını değiştir (yeniden bölümleme)"),
     "yuk": ("iha.yuk", "Yük testi: işlenme hızını ve uçtan uca gecikmeyi ölç"),
     "bildirim": ("iha.bildirim", "Kritik anomali ve küme olaylarını Slack/Discord/Teams'e bildir"),
+    "rapor": ("iha.rapor", "Uçuş sonrası HTML rapor (rota, özet, anomaliler)"),
     "kaos": ("iha.kaos", "Redis önünde gecikme/kopma/bölünme enjekte eden vekil"),
 }
 
