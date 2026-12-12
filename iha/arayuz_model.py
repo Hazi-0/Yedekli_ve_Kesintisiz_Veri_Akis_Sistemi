@@ -54,6 +54,7 @@ class IhaDurumu:
     son_bulgular: list[dict[str, str]] = field(default_factory=list)
     isleyen: str = ""
     gecikme_s: float | None = None  # son paketin üretimden işlenmeye süresi
+    menzil: dict[str, float] | None = None  # kalan_s, donus_s, mesafe_km
     gecmis: dict[str, collections.deque] = field(default_factory=_gecmis_olustur)
     rota: collections.deque = field(default_factory=lambda: collections.deque(maxlen=ROTA_UZUNLUK))
     paket: int = 0
@@ -105,6 +106,10 @@ class ArayuzModeli:
     @property
     def gecikme_s(self) -> float | None:
         return self.secili.gecikme_s
+
+    @property
+    def menzil_metni(self) -> str:
+        return menzil_metni(self.secili.menzil)
 
     @property
     def gecmis(self) -> dict[str, collections.deque]:
@@ -159,6 +164,8 @@ class ArayuzModeli:
         durum.son_seviye = sonuc.get("seviye", "NORMAL")
         durum.isleyen = sonuc.get("sunucu", "")
         durum.gecikme_s = sonuc.get("gecikme_s")
+        menzil = sonuc.get("menzil")
+        durum.menzil = menzil if isinstance(menzil, dict) else None
         durum.son_zaman = simdi
         durum.paket += 1
         self.paket += 1
@@ -264,6 +271,17 @@ class RedisDinleyici(threading.Thread):
         tur = {cfg.KANAL_ISLENMIS: "islenmis", cfg.KANAL_TELEMETRI: "ham", cfg.KANAL_OLAYLAR: "olay"}.get(kanal)
         if tur:
             self.kuyruk.put((tur, veri))
+
+
+def menzil_metni(menzil: dict[str, Any] | None) -> str:
+    """Eve dönüş tahmini: "Kalan 12.3 dk • Eve 4.1 dk (13.7 km)"."""
+    if not menzil:
+        return ""
+    try:
+        kalan, donus, km = float(menzil["kalan_s"]) / 60, float(menzil["donus_s"]) / 60, float(menzil["mesafe_km"])
+    except (KeyError, TypeError, ValueError):
+        return ""
+    return f"Kalan {kalan:.1f} dk • Eve {donus:.1f} dk ({km:.1f} km)"
 
 
 def projeksiyon(

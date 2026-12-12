@@ -51,6 +51,14 @@ class UcusDurumu:
     x: float  # enlem
     y: float  # boylam
     heading_deg: float
+    ev_x: float | None = None  # kalkış noktası
+    ev_y: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.ev_x is None:
+            self.ev_x = self.x
+        if self.ev_y is None:
+            self.ev_y = self.y
 
 
 def baslangic_durumu(rng: random.Random, t0: float | None = None) -> UcusDurumu:
@@ -128,6 +136,8 @@ def telemetri_uret(
         "batarya": round(st.batarya, 1),
         "x": round(st.x, 6),
         "y": round(st.y, 6),
+        "ev_x": round(st.ev_x if st.ev_x is not None else st.x, 6),
+        "ev_y": round(st.ev_y if st.ev_y is not None else st.y, 6),
         "anomali": anomali,
         "anomali_nedeni": anomali_nedeni,
     }

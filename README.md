@@ -193,6 +193,9 @@ Tüm ayarlar ortam değişkenleriyle değiştirilebilir. Tam liste ve açıklama
 | İstatistiksel | Hız/irtifa değişiminin EWMA'ya göre z-skoru > 7 | UYARI |
 | Coğrafi sınır | Yasak bölgeye giriş | KRİTİK |
 | Coğrafi sınır | Yasak bölgenin tampon mesafesine (varsayılan 500 m) yaklaşma | UYARI |
+| Eve dönüş menzili | Kalan batarya, kalkış noktasına dönüşe (%25 pay, %10 rezerv) ancak yetiyor | KRİTİK |
+
+**Eve dönüş menzili:** Batarya tüketim hızı 20 saniyelik pencerelerle ölçülür (anomali sıçramaları hesaba katılmaz). Kalan uçuş süresi, kalkış noktasına mevcut hızla dönüş süresine yaklaşınca bir kez uyarılır. Kalkış noktası paketteki isteğe bağlı `ev_x`/`ev_y` alanlarından (simülatör gönderir), yoksa oturumun ilk konumundan alınır. Tahmin her sonuçta `menzil` alanıyla gelir ve arayüzlerde "Kalan 12.3 dk • Eve 4.1 dk (13.7 km)" olarak gösterilir.
 | Coğrafi sınır | İzinli uçuş alanının dışına çıkış | UYARI |
 
 Simülatör 30 pakette bir bilerek anomali enjekte eder. Testler, normal uçuşta hiç yanlış alarm üretilmediğini, enjekte edilen anomalilerin yakalandığını ve istatistiksel katmanın sabit eşiklerin altında kalan ani değişimleri yakaladığını doğrular.

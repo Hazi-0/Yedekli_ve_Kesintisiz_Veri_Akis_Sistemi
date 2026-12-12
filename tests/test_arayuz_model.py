@@ -145,3 +145,10 @@ def test_projeksiyon_rota_ile_tutarli():
     assert km == km2
     assert [donustur(x, y) for x, y, _ in rotalar["IHA-1"]] == [(a, b) for a, b, _ in proj["IHA-1"]]
     assert projeksiyon({}, 300, 200) is None
+
+
+def test_menzil_metni():
+    from iha.arayuz_model import menzil_metni
+
+    assert menzil_metni({"kalan_s": 600, "donus_s": 246, "mesafe_km": 13.66}) == "Kalan 10.0 dk • Eve 4.1 dk (13.7 km)"
+    assert menzil_metni(None) == "" and menzil_metni({"kalan_s": "x"}) == ""

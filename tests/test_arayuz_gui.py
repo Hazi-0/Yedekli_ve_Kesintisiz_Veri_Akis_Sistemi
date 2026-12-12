@@ -70,6 +70,8 @@ def test_canli_veri_kartlar_ve_mod(uygulama):
     assert set(uygulama.kartlar) == {"sunucu-1", "sunucu-2"}
     assert "AKTİF ★" in uygulama.kartlar["sunucu-1"].rol.cget("text")
     assert "Gecikme: 12 ms" in uygulama.lbl_kaynak.cget("text")
+    isle(uygulama, sonuc(3, menzil={"kalan_s": 600, "donus_s": 120, "mesafe_km": 6.7}))
+    assert "Kalan 10.0 dk • Eve 2.0 dk (6.7 km)" in uygulama.lbl_kaynak.cget("text")
 
 
 def test_bolumlemeli_kume_ve_gecis(uygulama):
