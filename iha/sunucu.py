@@ -127,6 +127,9 @@ class Shard:
         self.son_sahiplenme = 0.0
         self.lidersiz_ilk = 0.0  # lidersiz görüldüğü ilk an (0 = lideri var)
         self.son_kirpma = 0.0
+        # Bağlantı izleme: İHA -> son paketin işlendiği an (monotonic); sessiz kalanlar
+        self.son_gorulme: dict[str, float] = {}
+        self.sessiz: set[str] = set()
 
     @property
     def etiket(self) -> str:
@@ -235,14 +238,53 @@ class Shard:
                     gorulen.add(iha_id)
                 except (KeyError, json.JSONDecodeError, tm.TelemetriHatasi):
                     continue
+            # Bağlantı izleme: devralınan İHA'lar için süre şimdiden başlar; önceki liderin
+            # bildirdiği sessizlik tekrar bildirilmez.
+            simdi = time.monotonic()
+            self.son_gorulme = dict.fromkeys(gorulen, simdi)
+            self.sessiz = {i for i in self.r.smembers(cfg.ANAHTAR_SESSIZ) if cfg.shard_no(i, n) == self.no}
+            for i in self.sessiz:
+                self.son_gorulme.setdefault(i, simdi)
         except Exception as e:  # noqa: BLE001
             log.debug("Durum geri yüklenemedi: %s", e)
+
+    def sessizlik_kontrol(self, beklemede: bool) -> None:
+        """Belirlenen süre boyunca paketi gelmeyen İHA'ları bildirir (bağlantı kopması)."""
+        esik = self.s.ayarlar.iha_sessiz_s
+        if esik <= 0 or self.r is None:
+            return
+        simdi = time.monotonic()
+        for iha, t in list(self.son_gorulme.items()):
+            gecen = simdi - t
+            if gecen > 3600:
+                del self.son_gorulme[iha]  # uçuş bitmiş; izlemeyi bırak (sessiz kaydı kalır)
+                continue
+            if beklemede:
+                self.son_gorulme[iha] = simdi
+                continue
+            if gecen > esik and iha not in self.sessiz:
+                self.sessiz.add(iha)
+                self.r.sadd(cfg.ANAHTAR_SESSIZ, iha)
+                mesaj = f"{iha}: {gecen:.0f} sn'dir telemetri gelmiyor (bağlantı kopmuş olabilir)"
+                log.warning(mesaj)
+                olay_yayinla(self.r, "IHA_SESSIZ", self.s.id, mesaj, iha_id=iha, sure_s=round(gecen, 1))
+
+    def _goruldu(self, ihalar: set[str]) -> None:
+        simdi = time.monotonic()
+        for iha in ihalar:
+            self.son_gorulme[iha] = simdi
+            if iha in self.sessiz and self.r is not None:
+                self.sessiz.discard(iha)
+                self.r.srem(cfg.ANAHTAR_SESSIZ, iha)
+                olay_yayinla(self.r, "IHA_DONDU", self.s.id, f"{iha}: telemetri yeniden geliyor", iha_id=iha)
 
     def dusur(self, neden: str) -> None:
         if self.rol != AKTIF:
             return
         self.rol = YEDEK
         self.dedektor.sifirla()
+        self.son_gorulme.clear()
+        self.sessiz.clear()
         log.warning("%s%s: %s YEDEK konumuna geçti.", neden, self.etiket, self.s.id)
         if self.r is not None:
             ek: dict[str, Any] = {"donem": self.donem}
@@ -413,6 +455,7 @@ class Shard:
             s.reddedilen_yazma += 1
             return False
         s.islenen += sum(1 for _, c, _ in yazilacak if c is not None)
+        self._goruldu({c["iha_id"] for _, c, _ in yazilacak if c is not None and "seq" in c["veri"]})
         for _, c, _ in yazilacak:
             if c is None:
                 continue
@@ -517,6 +560,7 @@ class Sunucu:
         self._eski_nesli = -1  # eski shard listesinin kurulduğu geçiş nesli
         self._gecis_goruldu = 0.0
         self.bolumleme_sayisi = 0
+        self._son_sessizlik = 0.0
         self._son_heartbeat = 0.0
         self._son_dengeleme = 0.0
         self._bosaltma_kadar = 0.0  # DEVRET sonrası yeni shard almama süresi
@@ -907,6 +951,14 @@ class Sunucu:
                         hedef.isle(mesajlar)
             else:
                 self.bitir.wait(min(0.25, self.ayarlar.failover.heartbeat_s / 4))
+            # Okumadan sonra: bekleyen paketi olan İHA sessiz sanılmasın.
+            if self.lider_shardlar and time.monotonic() - self._son_sessizlik >= 1.0 and self.r is not None:
+                self._son_sessizlik = time.monotonic()
+                # Acil STOP'ta ve yeniden bölümleme sürerken (yeni shard'lar henüz işlemez)
+                # paket gelmemesi beklenir: sayaçlar beklemede tutulur.
+                beklemede = self.duzen.gecis or self.r.get(cfg.ANAHTAR_SISTEM_DURUMU) == "DURDURULDU"
+                for sh in self.lider_shardlar:
+                    sh.sessizlik_kontrol(beklemede)
         except Exception as e:  # noqa: BLE001
             self._baglanti_koptu(e)
             self.bitir.wait(0.5)

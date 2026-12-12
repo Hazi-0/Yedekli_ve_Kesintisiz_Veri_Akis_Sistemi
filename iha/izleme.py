@@ -59,10 +59,11 @@ def kume_durumu(r: Any) -> dict[str, Any]:
     pipe.get(cfg.ANAHTAR_SON_SEQ)
     pipe.get(cfg.ANAHTAR_SISTEM_DURUMU)
     pipe.hgetall(cfg.ANAHTAR_SON_SEQ_IHA)
+    pipe.smembers(cfg.ANAHTAR_SESSIZ)
     sonuc = pipe.execute()
     hb_listesi = sonuc[: len(idler)]
     shard_cevap = sonuc[len(idler) : len(idler) + 2 * n]
-    son_seq, sistem, iha_seq = sonuc[len(idler) + 2 * n :]
+    son_seq, sistem, iha_seq, sessiz = sonuc[len(idler) + 2 * n :]
     shard_liderleri = {k: shard_cevap[2 * k] for k in range(n)}
     kiralar = [shard_cevap[2 * k + 1] for k in range(n)]
     lidersiz = sum(1 for v in shard_liderleri.values() if not v)
@@ -119,6 +120,8 @@ def kume_durumu(r: Any) -> dict[str, Any]:
         "son_seq": int(son_seq) if son_seq is not None else None,
         "sistem": sistem or "CALISIYOR",
         "ihalar": {k: int(v) for k, v in (iha_seq or {}).items()},
+        # Telemetrisi kesilmiş (bağlantısı kopmuş olabilecek) İHA'lar
+        "sessiz_ihalar": sorted(sessiz or []),
         "sunucular": sunucular,
         "bekleyen": bekleyen,
         "okunmamis": gecikme,

@@ -332,3 +332,86 @@ def test_sonucta_eve_donus_tahmini(ikili, r):
     son = json.loads(r.xrevrange(cfg.STREAM_ISLENMIS, count=1)[0][1]["sonuc"])
     assert son["menzil"]["kalan_s"] == pytest.approx(770, rel=0.05)
     assert son["menzil"]["mesafe_km"] == pytest.approx(1.67, rel=0.05)
+
+
+def _sessizlik_turu(*sunucular):
+    for s in sunucular:
+        s._son_sessizlik = 0.0
+        s.adim()
+
+
+def _olaylar(r, tur_):
+    return [o for o in olay_gecmisi(r, 200) if o["tur"] == tur_]
+
+
+def test_veri_gelmeyen_iha_bildirilir_ve_donunce_kapanir(ikili, r, ayarlar):
+    ayarlar.iha_sessiz_s = 1.0
+    ayarlar.failover.lider_kira_ms = 3000  # beklemelerde liderlik düşmesin
+    s1, s2 = ikili
+    tur(s1, s2)
+    gonder_iha(r, "IHA-1", 1, 3)
+    gonder_iha(r, "IHA-2", 1, 3)
+    tur(s1, s2)
+    lider = s1 if s1.rol == AKTIF else s2
+    gonder_iha(r, "IHA-1", 4, 1)  # yalnızca IHA-1 yayında
+    tur(lider)
+    _sessizlik_turu(lider)
+    assert _olaylar(r, "IHA_SESSIZ") == []
+    time.sleep(1.1)
+    gonder_iha(r, "IHA-1", 5, 1)
+    tur(lider)
+    _sessizlik_turu(lider)
+    sessiz = _olaylar(r, "IHA_SESSIZ")
+    assert [o["iha_id"] for o in sessiz] == ["IHA-2"] and "telemetri gelmiyor" in sessiz[0]["mesaj"]
+    assert kume_durumu(r)["sessiz_ihalar"] == ["IHA-2"]
+    _sessizlik_turu(lider)
+    assert len(_olaylar(r, "IHA_SESSIZ")) == 1  # bir kez
+    gonder_iha(r, "IHA-2", 4, 1)
+    tur(lider)
+    assert [o["iha_id"] for o in _olaylar(r, "IHA_DONDU")] == ["IHA-2"]
+    assert kume_durumu(r)["sessiz_ihalar"] == []
+
+
+def test_acil_stopta_sessizlik_bildirilmez(ikili, r, ayarlar):
+    ayarlar.iha_sessiz_s = 0.2
+    ayarlar.failover.lider_kira_ms = 2000  # beklemelerde liderlik düşmesin
+    s1, s2 = ikili
+    tur(s1, s2)
+    gonder_iha(r, "IHA-1", 1, 2)
+    tur(s1, s2)
+    komut.acil_stop(r, "test")
+    time.sleep(0.3)
+    _sessizlik_turu(s1, s2)
+    assert _olaylar(r, "IHA_SESSIZ") == []
+    komut.devam(r, "test")
+    _sessizlik_turu(s1, s2)  # süre devamdan sonra yeniden başlar
+    assert _olaylar(r, "IHA_SESSIZ") == []
+    time.sleep(0.3)
+    _sessizlik_turu(s1, s2)
+    assert len(_olaylar(r, "IHA_SESSIZ")) == 1
+
+
+def test_failoverda_sessizlik_tekrar_bildirilmez(ikili, r, ayarlar):
+    ayarlar.iha_sessiz_s = 0.2
+    ayarlar.failover.lider_kira_ms = 1000  # beklemelerde liderlik düşmesin
+    s1, s2 = ikili
+    s1.adim()
+    assert s1.rol == AKTIF
+    s2.adim()
+    gonder_iha(r, "IHA-1", 1, 2)
+    gonder_iha(r, "IHA-2", 1, 2)
+    tur(s1)
+    time.sleep(0.3)
+    _sessizlik_turu(s1)
+    assert len(_olaylar(r, "IHA_SESSIZ")) == 2
+    # s1 donar; s2 kira dolunca devralır
+    time.sleep(ayarlar.failover.lider_kira_ms / 1000 + 0.1)
+    tur(s2, n=4)
+    assert s2.rol == AKTIF
+    assert s2.shardlar[0].sessiz == {"IHA-1", "IHA-2"}
+    time.sleep(0.3)
+    _sessizlik_turu(s2)
+    assert len(_olaylar(r, "IHA_SESSIZ")) == 2
+    gonder_iha(r, "IHA-1", 3, 1)
+    tur(s2)
+    assert [o["iha_id"] for o in _olaylar(r, "IHA_DONDU")] == ["IHA-1"]

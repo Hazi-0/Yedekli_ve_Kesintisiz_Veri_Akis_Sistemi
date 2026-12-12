@@ -4,6 +4,7 @@ Sürüm numaraları [anlamsal sürümlemeye](https://semver.org/lang/tr/) uyar.
 
 ## 2.7.0
 
+- **Bağlantı kopması tespiti:** `IHA_SESSIZ_S` (5 sn) boyunca telemetrisi gelmeyen İHA için `IHA_SESSIZ`, veri dönünce `IHA_DONDU` olayı. Failover'da tekrarlanmaz, STOP ve yeniden bölümlemede bekletilir. Küme durumunda `sessiz_ihalar`, arayüzlerde uyarı, bildirim servisinde varsayılan olaylara eklendi.
 - **Eve dönüş menzili:** batarya tüketim hızından kalan uçuş süresi tahmin ediliyor; kalkış noktasına dönüş süresine (güvenlik payıyla) yaklaşınca KRİTİK `EVE_DONUS_SINIRI`. Sonuçlarda `menzil` alanı, web ve masaüstü arayüzde "Kalan / Eve" gösterimi. Simülatör kalkış noktasını `ev_x`/`ev_y` olarak gönderiyor.
 - Coğrafi sınır: yasak bölgeye girmeden **erken uyarı** (`YASAK_BOLGEYE_YAKLASMA`, UYARI). Tampon mesafesi `IHA_BOLGE_TAMPON_M` (varsayılan 500 m) veya bölge başına `tampon_m`.
 - Prometheus: bulgu koduna ve seviyesine göre `iha_bulgu_toplam{kod,seviye}` sayacı, `YasakBolgeIhlali` uyarı kuralı, Grafana'da "Bulgular" paneli.

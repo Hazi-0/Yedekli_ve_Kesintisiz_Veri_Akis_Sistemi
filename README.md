@@ -20,6 +20,7 @@ Amaç, komuta-kontrol sistemlerinde verinin nasıl kesintisiz akması gerektiği
 - **Simülatör tarafında tampon:** Redis'e ulaşılamazsa paketler yerelde biriktirilir ve bağlantı dönünce sırasıyla gönderilir.
 - **Çok katmanlı anomali tespiti:** sınır kontrolü, değişim hızı, konum sıçraması (haversine), batarya davranışı, kayıp/tekrar/sırası bozuk paket, düşük batarya ve EWMA z-skoru ile istatistiksel tespit.
 - **Coğrafi sınır (geofence):** `IHA_BOLGE_DOSYASI` ile verilen yasak bölgelere girişte KRİTİK, izinli uçuş alanının dışına çıkışta UYARI üretilir; bölgeler web haritasında çizilir. Ayrıntı aşağıda.
+- **Bağlantı kopması tespiti:** Bir İHA'dan `IHA_SESSIZ_S` (varsayılan 5 sn) boyunca telemetri gelmezse `IHA_SESSIZ` olayı üretilir, veri dönünce `IHA_DONDU`. Durum Redis'te tutulduğundan failover'da tekrar bildirilmez; acil STOP ve yeniden bölümleme sırasında bekletilir. Arayüzlerde "⚠ Veri gelmiyor: IHA-2" olarak görünür.
 - **Bildirimler:** `python -m iha bildirim` kritik anomalileri ve failover/STOP/bölümleme olaylarını Slack, Discord, Microsoft Teams veya herhangi bir webhook'a iletir. Aynı bildirim belirli aralıkta bir kez gider; birden fazla bildirim süreci çalışsa da tekrar olmaz.
 - **Arayüz:** sunucuların gerçek rolleri, sistem modu (NORMAL / YEDEKSİZ / DEGRADE / DURDURULDU), canlı grafikler, olay günlüğü, onaylı acil STOP, failover tatbikatı, CSV uçuş kaydı. Hiç sunucu kalmasa bile arayüz ham veriyi kendisi doğrulamaya devam eder.
 - **Web arayüzü:** `python -m iha web` ile tarayıcıdan canlı izleme (Server-Sent Events): sunucu kartları, grafikler, olay günlüğü, anahtarla korunan komut butonları (CSRF ve DNS rebinding korumalı) ve **harita üzerinde rota** (OpenStreetMap altlığı, Leaflet gömülü). İnternet yoksa ya da `IHA_HARITA_KATMANI=kapali` verilirse çevrimdışı çizime geçer; kendi karo sunucunuz `IHA_HARITA_KATMANI=https://.../{z}/{x}/{y}.png` ile verilebilir. Ek Python bağımlılığı gerektirmez.
@@ -175,6 +176,7 @@ Tüm ayarlar ortam değişkenleriyle değiştirilebilir. Tam liste ve açıklama
 | `IHA_HEARTBEAT_S` | `1.0` | Heartbeat / kira yenileme aralığı |
 | `IHA_SHARD_SAYISI` | `1` | Kümenin ilk kurulumundaki shard sayısı; sonra `python -m iha bolumle` ile değişir |
 | `IHA_BOLGE_DOSYASI` | boş | Coğrafi sınırlar (yasak/izinli bölgeler) JSON dosyası |
+| `IHA_SESSIZ_S` | `5` | Bu kadar saniye telemetri gelmeyen İHA için `IHA_SESSIZ` olayı (0 = kapalı) |
 | `IHA_BOLGE_TAMPON_M` | `500` | Yasak bölgeye bu kadar metre yaklaşınca erken uyarı |
 | `IHA_WEBHOOK` | boş | Bildirim servisi için webhook adresleri (virgülle ayrılmış) |
 | `IHA_LOG_JSON` | `0` | `1` ise loglar JSON satırları olarak basılır |
@@ -223,7 +225,7 @@ python -m iha bildirim --dene     # deneme mesajı gönder
 python -m iha bildirim            # dinlemeye başla
 ```
 
-Gövde biçimi adrese göre seçilir (Slack/Teams `text`, Discord `content`, diğerleri ham ayrıntılı JSON). `IHA_BILDIRIM_SEVIYE` (varsayılan `KRITIK`) hangi bulguların, `IHA_BILDIRIM_OLAYLAR` (varsayılan `FAILOVER,STOP,BOLUMLEME`) hangi küme olaylarının bildirileceğini belirler. Aynı İHA'nın aynı bulgusu `IHA_BILDIRIM_ARALIK_S` (varsayılan 60 s) içinde bir kez gönderilir. Geçici hatalarda üç kez yeniden denenir. Güvenli kurulumda servis yalnızca dinleme yetkisi olan `bildirim` rolüyle bağlanır.
+Gövde biçimi adrese göre seçilir (Slack/Teams `text`, Discord `content`, diğerleri ham ayrıntılı JSON). `IHA_BILDIRIM_SEVIYE` (varsayılan `KRITIK`) hangi bulguların, `IHA_BILDIRIM_OLAYLAR` (varsayılan `FAILOVER,STOP,BOLUMLEME,IHA_SESSIZ,IHA_DONDU`) hangi küme olaylarının bildirileceğini belirler. Aynı İHA'nın aynı bulgusu `IHA_BILDIRIM_ARALIK_S` (varsayılan 60 s) içinde bir kez gönderilir. Geçici hatalarda üç kez yeniden denenir. Güvenli kurulumda servis yalnızca dinleme yetkisi olan `bildirim` rolüyle bağlanır.
 
 ## Testler
 

@@ -54,6 +54,7 @@ ONEK_ISLENEN = "iha:islenen:"  # sorted set: <iha_id>:<oturum> -> işlenmiş seq
 ANAHTAR_SUNUCU_ONEK = "iha:sunucu:"
 ANAHTAR_SUNUCU_KUMESI = "iha:sunucular"
 ANAHTAR_SISTEM_DURUMU = "iha:sistem_durumu"  # "CALISIYOR" | "DURDURULDU"
+ANAHTAR_SESSIZ = "iha:sessiz"  # şu an veri gelmeyen İHA'lar (set)
 ANAHTAR_LIDER_BILGI = "iha:lider_bilgi"
 # Eski sürümlerin yazdığı shard sayısı (yalnızca ilk geçişte okunur).
 ANAHTAR_SHARD_SAYISI = "iha:shard_sayisi"
@@ -218,6 +219,8 @@ class Ayarlar:
     # İHA'ların kaç bölüme ayrılacağı. Üreticiler ve sunucular aynı değeri kullanmalı.
     shard_sayisi: int = field(default_factory=lambda: max(1, _env_int("IHA_SHARD_SAYISI", 1)))
     # Coğrafi sınırların (yasak/izinli bölgeler) JSON dosyası; boşsa geofence kapalı.
+    # Bir İHA'dan bu kadar saniye paket gelmezse IHA_SESSIZ olayı (0 = kapalı).
+    iha_sessiz_s: float = field(default_factory=lambda: _env_float("IHA_SESSIZ_S", 5.0))
     bolge_dosyasi: str = field(default_factory=lambda: _env_str("IHA_BOLGE_DOSYASI", ""))
     # Yasak bölgelere bu kadar metre yaklaşınca uyarı (bölgede "tampon_m" yoksa); 0 kapatır.
     bolge_tampon_m: float = field(default_factory=lambda: _env_float("IHA_BOLGE_TAMPON_M", 500.0))

@@ -40,7 +40,7 @@ from .redis_baglanti import redis_baglan_bekle
 log = logging.getLogger("iha.bildirim")
 
 ONEK_SINIR = "iha:bildirim:"
-VARSAYILAN_OLAYLAR = "FAILOVER,STOP,BOLUMLEME"
+VARSAYILAN_OLAYLAR = "FAILOVER,STOP,BOLUMLEME,IHA_SESSIZ,IHA_DONDU"
 SEVIYE_SIRASI = {"NORMAL": 0, "UYARI": 1, "KRITIK": 2}
 KUYRUK_UZUNLUK = 1000
 
@@ -79,7 +79,7 @@ def olaydan(olay: dict[str, Any], izinli: set[str]) -> Bildirim | None:
     tur = str(olay.get("tur", "")).upper()
     if tur not in izinli:
         return None
-    seviye = "KRITIK" if tur in ("FAILOVER", "STOP") else "UYARI"
+    seviye = "KRITIK" if tur in ("FAILOVER", "STOP", "IHA_SESSIZ") else "BILGI" if tur == "IHA_DONDU" else "UYARI"
     sunucu = olay.get("sunucu", "?")
     mesaj = str(olay.get("mesaj", ""))
     # Olaylar zaten seyrek; yine de aynı sunucunun aynı türdeki olay fırtınasını sınırlamak için.
