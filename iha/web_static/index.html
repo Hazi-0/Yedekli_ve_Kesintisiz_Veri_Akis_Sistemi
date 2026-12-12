@@ -16,6 +16,9 @@
   .rozet { padding:4px 12px; border-radius:6px; font-weight:600; font-size:13px; background:var(--gri); }
   select, button { background:var(--panel2); color:var(--text); border:1px solid #3a3f47; border-radius:6px; padding:6px 10px; font-size:13px; }
   button { cursor:pointer; } button:hover { filter:brightness(1.15); }
+  .indir { display:flex; gap:8px; margin:10px 0 0; }
+  a.dugme { background:var(--panel2); color:var(--text); border:1px solid #3a3f47; border-radius:6px; padding:6px 10px; font-size:13px; text-decoration:none; }
+  a.dugme:hover { filter:brightness(1.15); }
   main { display:grid; grid-template-columns:220px 1fr 320px; gap:12px; padding:12px 16px; }
   @media (max-width:1000px) { main { grid-template-columns:1fr; } }
   .panel { background:var(--panel); border-radius:10px; padding:12px; }
@@ -78,6 +81,10 @@
   </section>
   <section class="panel">
     <div id="istat" class="istat"></div>
+    <div class="indir">
+      <a class="dugme" href="api/rapor.html" download title="Rota, özet ve anomalilerle uçuş raporu (HTML)">⤓ Uçuş raporu</a>
+      <a class="dugme" href="api/kayit.csv" download title="İşlenmiş paketler (CSV)">⤓ CSV kaydı</a>
+    </div>
     <h3>Olay günlüğü</h3>
     <div id="gunluk"></div>
   </section>

@@ -35,6 +35,16 @@ ALANLAR = [
 ]
 
 
+def csv_satiri(sonuc: dict[str, Any]) -> dict[str, Any]:
+    """İşlenmiş bir sonucu CSV satırına (``ALANLAR``) çevirir."""
+    veri = sonuc.get("veri", sonuc)
+    satir = dict(veri) if isinstance(veri, dict) else {}
+    satir["seviye"] = sonuc.get("seviye", "")
+    satir["sunucu"] = sonuc.get("sunucu", "")
+    satir["bulgular"] = " | ".join(b.get("mesaj", "") for b in sonuc.get("bulgular", []) if isinstance(b, dict))
+    return satir
+
+
 class CsvKaydedici:
     """İşlenmiş paketleri satır satır CSV dosyasına yazar."""
 
@@ -48,12 +58,7 @@ class CsvKaydedici:
         self.satir = 0
 
     def yaz(self, sonuc: dict[str, Any]) -> None:
-        veri = sonuc.get("veri", sonuc)
-        satir = dict(veri)
-        satir["seviye"] = sonuc.get("seviye", "")
-        satir["sunucu"] = sonuc.get("sunucu", "")
-        satir["bulgular"] = " | ".join(b.get("mesaj", "") for b in sonuc.get("bulgular", []))
-        self._yazici.writerow(satir)
+        self._yazici.writerow(csv_satiri(sonuc))
         self._dosya.flush()
         self.satir += 1
 
