@@ -64,6 +64,7 @@
 - [x] Masaüstü rota görünümünde coğrafi bölgeler
 - [x] Eve dönüş menzili tahmini ve uyarısı
 - [x] İHA bağlantı kopması (telemetri kesilmesi) tespiti
+- [x] Uçuş sonrası HTML rapor (`iha rapor`)
 
 ## Sıradakiler
 
