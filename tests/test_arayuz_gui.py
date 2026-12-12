@@ -121,3 +121,31 @@ def test_csv_kaydi(uygulama, tmp_path):
 def test_olay_gunlugu(uygulama):
     isle(uygulama, ("olay", {"tur": "FAILOVER", "mesaj": "FAILOVER: sunucu-1 -> sunucu-2", "zaman": time.time()}))
     assert "FAILOVER: sunucu-1 -> sunucu-2" in uygulama.gunluk.get("1.0", "end")
+
+
+def test_rota_sekmesinde_bolgeler(ayarlar, fabrika, tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.chdir(tmp_path)
+    dosya = tmp_path / "b.json"
+    kare = [[39.4, 32.4], [39.4, 32.6], [39.6, 32.6], [39.6, 32.4]]
+    dosya.write_text(
+        json.dumps({"bolgeler": [{"ad": "K", "tur": "yasak", "poligon": kare}, {"tur": "izinli", "poligon": kare}]})
+    )
+    ayarlar.bolge_dosyasi = str(dosya)
+    app = arayuz.Uygulama(ayarlar, redis_fabrika=fabrika, dinleyici_baslat=False)
+    app.withdraw()
+    try:
+        assert [b.tur for b in app.rota.bolgeler] == ["yasak", "izinli"]
+        app.rota._bolgeleri_ciz(lambda en, boy: (boy * 10, en * 10))
+        assert len(app.rota.canvas.find_withtag("bolge")) == 2
+    finally:
+        app._kapat()
+    # Hatalı dosya arayüzü düşürmez.
+    ayarlar.bolge_dosyasi = str(tmp_path / "yok.json")
+    app = arayuz.Uygulama(ayarlar, redis_fabrika=fabrika, dinleyici_baslat=False)
+    app.withdraw()
+    try:
+        assert app.rota.bolgeler == []
+    finally:
+        app._kapat()

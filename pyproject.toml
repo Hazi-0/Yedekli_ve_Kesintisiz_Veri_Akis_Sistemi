@@ -1,6 +1,6 @@
 [project]
 name = "iha-yedekli-veri-akisi"
-version = "2.6.0"
+version = "2.7.0"
 description = "İHA telemetrisi için yedekli ve kesintisiz veri akışı (Redis Streams, aktif/yedek failover, anomali tespiti)"
 readme = "README.md"
 requires-python = ">=3.10"

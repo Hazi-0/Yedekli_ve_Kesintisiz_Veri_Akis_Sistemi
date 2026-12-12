@@ -11,9 +11,11 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import queue
 import time
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -32,8 +34,10 @@ from .arayuz_model import (  # noqa: E402
     MOD_YEDEKSIZ,
     ArayuzModeli,
     RedisDinleyici,
+    projeksiyon,
     rota_projeksiyonu,
 )
+from .bolge import IZINLI, YASAK, Bolge, BolgeHatasi, bolgeleri_yukle  # noqa: E402
 from .izleme import CEVRIMDISI  # noqa: E402
 from .kayit import CsvKaydedici  # noqa: E402
 from .redis_baglanti import redis_baglan  # noqa: E402
@@ -103,10 +107,23 @@ class RotaGorunumu(ctk.CTkFrame):
 
     RENKLER = ("#4FC3F7", "#81C784", "#FFB74D", "#BA68C8", "#F06292", "#4DB6AC", "#FFD54F", "#90A4AE")
 
-    def __init__(self, parent: Any) -> None:
+    BOLGE_RENK = {YASAK: "#FF453A", IZINLI: "#30D158"}
+
+    def __init__(self, parent: Any, bolgeler: list[Bolge] | None = None) -> None:
         super().__init__(parent, fg_color="transparent")
+        self.bolgeler = bolgeler or []
         self.canvas = ctk.CTkCanvas(self, bg="#16181c", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
+
+    def _bolgeleri_ciz(self, donustur: Callable[[float, float], tuple[float, float]]) -> None:
+        for b in self.bolgeler:
+            duz = [v for n in b.poligon for v in donustur(n[0], n[1])]
+            renk = self.BOLGE_RENK[b.tur]
+            if b.tur == YASAK:
+                # Tk'de saydam dolgu yok; seyrek tarama deseni benzer görünür.
+                self.canvas.create_polygon(*duz, outline=renk, fill=renk, stipple="gray25", width=2, tags="bolge")
+            else:
+                self.canvas.create_polygon(*duz, outline=renk, fill="", dash=(6, 4), width=2, tags="bolge")
 
     def ciz(self, rotalar: dict[str, list[tuple[float, float, bool]]], secili: str | None) -> None:
         c = self.canvas
@@ -117,6 +134,9 @@ class RotaGorunumu(ctk.CTkFrame):
         if not rotalar:
             c.create_text(w / 2, h / 2, text="rota verisi bekleniyor", fill="#777")
             return
+        donusum = projeksiyon(rotalar, w, h, kenar=24)
+        if donusum is not None:
+            self._bolgeleri_ciz(donusum[0])
         proj, km_px = rota_projeksiyonu(rotalar, w, h, kenar=24)
         sira = sorted(proj, key=lambda ad: ad == secili)  # seçili en üste
         for i, ad in enumerate(sorted(proj)):
@@ -213,6 +233,15 @@ class Uygulama(ctk.CTk):
         self.after(UI_POLL_MS, self._dongu)
         self.protocol("WM_DELETE_WINDOW", self._kapat)
 
+    def _bolgeleri_oku(self) -> list[Bolge]:
+        if not self.ayarlar.bolge_dosyasi:
+            return []
+        try:
+            return bolgeleri_yukle(self.ayarlar.bolge_dosyasi, self.ayarlar.bolge_tampon_m)
+        except BolgeHatasi as e:
+            logging.getLogger("iha.arayuz").warning("Bölgeler rotaya eklenemedi: %s", e)
+            return []
+
     # --- düzen ---------------------------------------------------------------
     def _arayuzu_kur(self) -> None:
         ust = ctk.CTkFrame(self, fg_color="transparent")
@@ -286,7 +315,7 @@ class Uygulama(ctk.CTk):
         }
         for g in self.grafikler.values():
             g.pack(fill="both", expand=True, pady=(4, 0))
-        self.rota = RotaGorunumu(sekme_rota)
+        self.rota = RotaGorunumu(sekme_rota, self._bolgeleri_oku())
         self.rota.pack(fill="both", expand=True)
 
         # Sağ: istatistik + olay günlüğü

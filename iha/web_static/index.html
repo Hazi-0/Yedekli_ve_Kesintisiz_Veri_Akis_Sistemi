@@ -253,7 +253,7 @@ function haritaKur(ayar) {
     L.polygon(b.poligon, b.tur === "yasak"
       ? { color: renk, weight: 2, fillColor: renk, fillOpacity: 0.2 }
       : { color: renk, weight: 2, dashArray: "6 4", fill: false })
-      .bindTooltip(Object.assign(document.createElement("span"), { textContent: `${b.ad} (${b.tur})` })).addTo(harita.L);
+      .bindTooltip(Object.assign(document.createElement("span"), { textContent: `${b.ad} (${b.tur}${b.tampon_m ? `, tampon ${b.tampon_m} m` : ""})` })).addTo(harita.L);
   }
   haritaModu("harita");
 }

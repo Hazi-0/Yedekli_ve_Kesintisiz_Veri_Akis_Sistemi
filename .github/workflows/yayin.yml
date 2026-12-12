@@ -3,7 +3,7 @@ name: Yayın
 # Sürüm yayını:  git tag v2.6.0 && git push origin v2.6.0
 #   1. Docker imajı GHCR'a: ghcr.io/<sahip>/iha-yedekli-veri-akisi:<sürüm>, :<ana.ara>, :latest
 #   2. Notları CHANGELOG.md'den alınan GitHub sürümü (release) oluşturulur.
-# Elle yayımlanan bir sürüm de imajı tetikler. Elle çalıştırıldığında yalnızca :main etiketi güncellenir.
+# Elle yayımlanan bir sürüm de imajı tetikler; notları boşsa CHANGELOG'dan doldurulur. Elle çalıştırıldığında yalnızca :main etiketi güncellenir.
 
 on:
   push:
@@ -66,7 +66,7 @@ jobs:
 
   surum:
     needs: imaj
-    if: github.event_name == 'push'
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -81,5 +81,9 @@ jobs:
           imaj="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/iha-yedekli-veri-akisi:$surum"
           printf '\nDocker: `docker pull %s` (amd64, arm64)\n' "$imaj" >> notlar.md
           on=""; case "$surum" in *-*) on="--prerelease";; esac
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notlar.md --verify-tag $on
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notlar.md --verify-tag $on
+          elif [ -z "$(gh release view "$GITHUB_REF_NAME" --json body --jq .body)" ]; then
+            # Sürüm elle, notsuz yayımlandıysa notları CHANGELOG'dan doldur.
+            gh release edit "$GITHUB_REF_NAME" --notes-file notlar.md
+          fi

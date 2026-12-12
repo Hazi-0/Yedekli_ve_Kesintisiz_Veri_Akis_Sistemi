@@ -266,33 +266,46 @@ class RedisDinleyici(threading.Thread):
             self.kuyruk.put((tur, veri))
 
 
+def projeksiyon(
+    rotalar: dict[str, list[tuple[float, float, bool]]], genislik: float, yukseklik: float, kenar: float = 12.0
+) -> tuple[Callable[[float, float], tuple[float, float]], float] | None:
+    """Rotaları sığdıran enlem/boylam -> tuval dönüşümünü ve piksel başına km'yi döner.
+
+    Tüm rotalar aynı ölçekle sığdırılır; boylam, enlemin kosinüsüyle
+    düzeltilir, böylece şekiller bozulmaz. Kuzey yukarıdadır. Aynı dönüşüm
+    rota dışındaki şekiller (ör. coğrafi bölgeler) için de kullanılır.
+    """
+    noktalar = [(x, y) for r in rotalar.values() for x, y, _ in r]
+    if not noktalar:
+        return None
+    enlemler = [p[0] for p in noktalar]
+    boylamlar = [p[1] for p in noktalar]
+    en_max, boy_min = max(enlemler), min(boylamlar)
+    orta_enlem = (min(enlemler) + en_max) / 2
+    kx = math.cos(math.radians(orta_enlem))  # boylam derecesinin enleme oranı
+    en_aralik = max(1e-6, en_max - min(enlemler))
+    boy_aralik = max(1e-6, (max(boylamlar) - boy_min) * kx)
+    olcek = min((genislik - 2 * kenar) / boy_aralik, (yukseklik - 2 * kenar) / en_aralik)
+    # ortala
+    ox = kenar + ((genislik - 2 * kenar) - boy_aralik * olcek) / 2
+    oy = kenar + ((yukseklik - 2 * kenar) - en_aralik * olcek) / 2
+
+    def donustur(enlem: float, boylam: float) -> tuple[float, float]:
+        return ox + (boylam - boy_min) * kx * olcek, oy + (en_max - enlem) * olcek
+
+    return donustur, (111.0 / olcek if olcek > 0 else 0.0)
+
+
 def rota_projeksiyonu(
     rotalar: dict[str, list[tuple[float, float, bool]]], genislik: float, yukseklik: float, kenar: float = 12.0
 ) -> tuple[dict[str, list[tuple[float, float, bool]]], float]:
     """Enlem/boylam rotalarını tuval koordinatlarına çevirir.
 
-    Tüm rotalar aynı ölçekle sığdırılır; boylam, enlemin kosinüsüyle
-    düzeltilir, böylece şekiller bozulmaz. Kuzey yukarıdadır.
     Dönen ikinci değer, piksel başına kilometredir (ölçek çubuğu için).
     """
-    noktalar = [(x, y) for r in rotalar.values() for x, y, _ in r]
-    if not noktalar:
+    p = projeksiyon(rotalar, genislik, yukseklik, kenar)
+    if p is None:
         return {}, 0.0
-    enlemler = [p[0] for p in noktalar]
-    boylamlar = [p[1] for p in noktalar]
-    orta_enlem = (min(enlemler) + max(enlemler)) / 2
-    kx = math.cos(math.radians(orta_enlem))  # boylam derecesinin enleme oranı
-    en_aralik = max(1e-6, max(enlemler) - min(enlemler))
-    boy_aralik = max(1e-6, (max(boylamlar) - min(boylamlar)) * kx)
-    olcek = min((genislik - 2 * kenar) / boy_aralik, (yukseklik - 2 * kenar) / en_aralik)
-    # ortala
-    ox = kenar + ((genislik - 2 * kenar) - boy_aralik * olcek) / 2
-    oy = kenar + ((yukseklik - 2 * kenar) - en_aralik * olcek) / 2
-    cikti: dict[str, list[tuple[float, float, bool]]] = {}
-    for ad, rota in rotalar.items():
-        cikti[ad] = [
-            (ox + (y - min(boylamlar)) * kx * olcek, oy + (max(enlemler) - x) * olcek, anomali)
-            for x, y, anomali in rota
-        ]
-    km_per_piksel = 111.0 / olcek if olcek > 0 else 0.0
+    donustur, km_per_piksel = p
+    cikti = {ad: [(*donustur(x, y), anomali) for x, y, anomali in rota] for ad, rota in rotalar.items()}
     return cikti, km_per_piksel

@@ -179,7 +179,7 @@ def bolge_listesi(ayarlar: cfg.Ayarlar) -> list[dict[str, Any]]:
     if not ayarlar.bolge_dosyasi:
         return []
     try:
-        return [b.sozluk() for b in bolgeleri_yukle(ayarlar.bolge_dosyasi)]
+        return [b.sozluk() for b in bolgeleri_yukle(ayarlar.bolge_dosyasi, ayarlar.bolge_tampon_m)]
     except BolgeHatasi as e:
         log.warning("Bölgeler haritaya eklenemedi: %s", e)
         return []

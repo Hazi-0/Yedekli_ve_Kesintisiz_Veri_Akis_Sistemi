@@ -510,6 +510,44 @@
           ]
         }
       }
+    },
+    {
+      "id": 14,
+      "title": "Bulgular (koda göre, 5 dk)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "iha-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 33,
+        "w": 24,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "iha-prometheus"
+          },
+          "expr": "sum by (kod) (increase(iha_bulgu_toplam[5m]))",
+          "legendFormat": "{{kod}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {}
     }
   ]
 }

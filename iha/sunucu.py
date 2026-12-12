@@ -410,8 +410,13 @@ class Shard:
             return False
         s.islenen += sum(1 for _, c, _ in yazilacak if c is not None)
         for _, c, _ in yazilacak:
-            if c is not None and "gecikme_s" in c:
+            if c is None:
+                continue
+            if "gecikme_s" in c:
                 s.gecikme.gozlem(c["gecikme_s"])
+            for b in c["bulgular"]:
+                kod_seviye = (str(b["kod"]), str(b["seviye"]))
+                s.bulgu_sayaci[kod_seviye] = s.bulgu_sayaci.get(kod_seviye, 0) + 1
         s.anomali_sayisi += anomalili
         if tekrar:
             s.atlanan_tekrar += tekrar
@@ -493,7 +498,11 @@ class Sunucu:
         self.r: Any | None = None
         self.bitir = threading.Event()
         self.duzen = cfg.Duzen(sayi=self.ayarlar.shard_sayisi)
-        self.bolgeler = bolgeleri_yukle(self.ayarlar.bolge_dosyasi) if self.ayarlar.bolge_dosyasi else []
+        self.bolgeler = (
+            bolgeleri_yukle(self.ayarlar.bolge_dosyasi, self.ayarlar.bolge_tampon_m)
+            if self.ayarlar.bolge_dosyasi
+            else []
+        )
         self.shardlar = [Shard(self, k, self.duzen.sayi) for k in range(self.duzen.sayi)]
         # Yeniden bölümleme sürerken boşaltılan önceki düzenin shard'ları
         self.eski: list[Shard] = []
@@ -508,6 +517,8 @@ class Sunucu:
         # metrikler
         self.islenen = 0
         self.anomali_sayisi = 0
+        # (bulgu kodu, seviye) -> sayı; Prometheus'ta iha_bulgu_toplam
+        self.bulgu_sayaci: dict[tuple[str, str], int] = {}
         self.liderlik_sayisi = 0
         self.sahiplenilen = 0
         self.reddedilen_yazma = 0
@@ -968,6 +979,12 @@ class Sunucu:
             f"iha_islenen_paket_toplam{{{etiket}}} {self.islenen}",
             "# TYPE iha_anomali_toplam counter",
             f"iha_anomali_toplam{{{etiket}}} {self.anomali_sayisi}",
+            "# HELP iha_bulgu_toplam Anomali bulguları, koda ve seviyeye göre",
+            "# TYPE iha_bulgu_toplam counter",
+            *(
+                f'iha_bulgu_toplam{{{etiket},kod="{kod}",seviye="{seviye}"}} {n}'
+                for (kod, seviye), n in sorted(self.bulgu_sayaci.items())
+            ),
             "# TYPE iha_kayip_paket_toplam counter",
             f"iha_kayip_paket_toplam{{{etiket}}} {self.kayip_paket}",
             "# HELP iha_liderlik_toplam Planlı dengeleme dışında liderlik alma sayısı",

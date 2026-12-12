@@ -196,13 +196,24 @@ class AnomaliDedektoru:
         if not self.bolgeler:
             return []
         d = self.bolge_durumu
-        yasak, disinda = konum_degerlendir(self.bolgeler, v["x"], v["y"])
+        k = konum_degerlendir(self.bolgeler, v["x"], v["y"])
         out: list[Bulgu] = []
-        for ad in sorted(yasak - d.yasak_icinde):
+        for ad in sorted(k.yasak_icinde - d.yasak_icinde):
             out.append(Bulgu("YASAK_BOLGE", KRITIK, f"Yasak bölgeye girildi: {ad}"))
-        if disinda and (d.bilinmiyor or not d.izinli_disinda):
+        # Bölgeden çıkıp tampona düşmek "yaklaşma" sayılmaz.
+        for ad in sorted(k.yasak_yakininda - d.yasak_yakininda - d.yasak_icinde):
+            b = next(b for b in self.bolgeler if b.ad == ad)
+            out.append(
+                Bulgu(
+                    "YASAK_BOLGEYE_YAKLASMA",
+                    UYARI,
+                    f"Yasak bölgeye yaklaşıldı: {ad} (~{b.mesafe_m(v['x'], v['y']):.0f} m)",
+                )
+            )
+        if k.izinli_disinda and (d.bilinmiyor or not d.izinli_disinda):
             out.append(Bulgu("IZINLI_ALAN_DISI", UYARI, "İzinli uçuş alanının dışına çıkıldı"))
-        d.yasak_icinde, d.izinli_disinda, d.bilinmiyor = yasak, disinda, False
+        d.yasak_icinde, d.yasak_yakininda, d.izinli_disinda = k.yasak_icinde, k.yasak_yakininda, k.izinli_disinda
+        d.bilinmiyor = False
         return out
 
     def _degisim_kontrol(self, v: dict[str, Any], o: dict[str, Any]) -> list[Bulgu]:
