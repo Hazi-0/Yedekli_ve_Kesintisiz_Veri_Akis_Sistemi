@@ -136,6 +136,25 @@ def test_devret_komutu_tum_shardlari_birakir(shard_ayarlar, fabrika, r):
 def test_shard_sayisi_kumeye_yazilir(shard_ayarlar, fabrika, r):
     s1 = Sunucu("sunucu-1", shard_ayarlar, fabrika)
     s1.adim()
-    assert r.get(cfg.ANAHTAR_SHARD_SAYISI) == str(N)
+    d = cfg.duzen_oku(r)
+    assert (d.sayi, d.nesil, d.durum) == (N, 0, cfg.TAMAM)
     assert s1.saglik()["shard_sayisi"] == N
     assert "iha_lider_shard" in s1.metrikler()
+
+
+def test_kumedeki_shard_sayisi_ortam_degiskenine_ustun(shard_ayarlar, ayarlar, fabrika, r):
+    Sunucu("sunucu-1", shard_ayarlar, fabrika).adim()
+    import copy
+
+    farkli = copy.deepcopy(shard_ayarlar)
+    farkli.shard_sayisi = 2
+    s2 = Sunucu("sunucu-2", farkli, fabrika)
+    s2.adim()
+    assert len(s2.shardlar) == N
+
+
+def test_eski_surumun_shard_sayisi_tasinir(ayarlar, fabrika, r):
+    r.set(cfg.ANAHTAR_SHARD_SAYISI, 3)
+    s = Sunucu("sunucu-1", ayarlar, fabrika)
+    s.adim()
+    assert len(s.shardlar) == 3 and cfg.duzen_oku(r).sayi == 3

@@ -151,6 +151,10 @@ class Yayinci:
         self.tampon: collections.deque[dict[str, Any]] = collections.deque(maxlen=tampon_boyutu)
         self.gonderilen = 0
         self.tampondan_dusen = 0
+        # Kümenin bölümleme düzeni (Redis'ten periyodik okunur; yeniden
+        # bölümlemede üretici yeni stream'lere kendiliğinden geçer).
+        self.duzen = cfg.Duzen(sayi=ayarlar.shard_sayisi)
+        self._duzen_zamani = float("-inf")
 
     def _baglan(self) -> bool:
         if self.r is not None:
@@ -158,16 +162,29 @@ class Yayinci:
         from .redis_baglanti import redis_baglan
 
         self.r = redis_baglan(self.ayarlar.redis, self._fabrika)
+        self._duzen_zamani = float("-inf")  # yeni bağlantıda düzeni hemen yeniden oku
         if self.r is not None and self.tampon:
             log.info("Redis geri geldi, tampondaki %d paket gönderiliyor.", len(self.tampon))
         return self.r is not None
 
+    def _duzen_guncelle(self) -> cfg.Duzen:
+        assert self.r is not None
+        simdi = time.monotonic()
+        if simdi - self._duzen_zamani >= self.ayarlar.failover.duzen_yenile_s:
+            yeni = cfg.duzen_oku(self.r, self.ayarlar.shard_sayisi)
+            if (yeni.nesil, yeni.sayi) != (self.duzen.nesil, self.duzen.sayi) and self._duzen_zamani > float("-inf"):
+                log.info("Bölümleme düzeni değişti: %d shard (nesil %d).", yeni.sayi, yeni.nesil)
+            self.duzen = yeni
+            self._duzen_zamani = simdi
+        return self.duzen
+
     def _yaz(self, paket: dict[str, Any]) -> None:
         assert self.r is not None
         govde = tm.kodla(paket)
+        d = self._duzen_guncelle()
         pipe = self.r.pipeline(transaction=False)
         pipe.xadd(
-            cfg.telemetri_stream(tm.iha_kimligi(paket), self.ayarlar.shard_sayisi),
+            cfg.telemetri_stream(tm.iha_kimligi(paket), d.sayi, d.nesil),
             {"veri": govde},
             maxlen=self.ayarlar.failover.stream_maxlen,
             approximate=True,

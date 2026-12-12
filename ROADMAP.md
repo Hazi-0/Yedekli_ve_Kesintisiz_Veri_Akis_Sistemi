@@ -39,7 +39,10 @@
 - [x] Web arayüzünde harita altlığı (gömülü Leaflet + OSM, çevrimdışı çizime geri dönüş)
 - [x] Yatay ölçekleme: İHA'ların shard'lara bölünmesi, shard başına lider, otomatik yük dengeleme
 
+## Tamamlananlar (v2.3)
+
+- [x] Shard sayısını çalışırken değiştirme (`iha bolumle`): kayıpsız, tekrarsız, İHA başına sıra korunarak
+
 ## Sıradakiler
 
-- [ ] Shard sayısını çalışırken değiştirme (yeniden bölümleme)
 - [ ] Masaüstü arayüzde harita altlığı: `tkintermapview` denendi, karo yükleyici iş parçacıkları customtkinter ile birlikte çökmeye (segfault) yol açtığı için eklenmedi; harita web arayüzünde

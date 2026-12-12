@@ -58,6 +58,7 @@ OLAY_RENK = {
     "YEDEK": "#64B5F6",
     "LIDER": "#34C759",
     "DENGELEME": "#64B5F6",
+    "BOLUMLEME": "#BF5AF2",
 }
 
 

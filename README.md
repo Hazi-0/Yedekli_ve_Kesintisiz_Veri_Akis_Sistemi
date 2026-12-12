@@ -112,7 +112,7 @@ Ortam değişkenleri: `IHA_REDIS_USERNAME`, `IHA_REDIS_PASSWORD`, `IHA_REDIS_TLS
 Varsayılan kurulumda tek lider tüm İHA'ları işler, diğer sunucular yedekte bekler. Filo büyüdüğünde İHA'lar shard'lara bölünebilir:
 
 ```bash
-export IHA_SHARD_SAYISI=4          # simülatör ve tüm sunucularda aynı olmalı
+export IHA_SHARD_SAYISI=4          # yalnızca kümenin ilk kurulumunda kullanılır
 python -m iha sunucu --id sunucu-1 &
 python -m iha sunucu --id sunucu-2 &
 python -m iha sunucu --id sunucu-3 &
@@ -127,6 +127,22 @@ python -m iha izle                  # shard liderlerini gösterir
 - `DEVRET:<sunucu>` komutu o sunucunun tüm shard'larını bırakmasını sağlar; sunucu kısa bir süre yeni shard almaz (boşaltma).
 - `N=1` iken anahtar adları ve davranış önceki sürümle aynıdır.
 
+### Shard sayısını çalışırken değiştirme
+
+```bash
+python -m iha bolumle --sayi 8 --bekle 60   # 4 -> 8 shard, sistemi durdurmadan
+python -m iha bolumle --durum               # mevcut düzen
+```
+
+Shard sayısı Redis'te (`iha:bolumleme`) tutulur ve üreticiler bunu her saniye yeniden okur. Komut verildiğinde:
+
+1. Üreticiler yeni düzenin stream'lerine yazmaya başlar. Yeni düzenin anahtarları ayrıdır (`iha:telemetri:n<nesil>:<k>`).
+2. Sunucular eski düzende kalan paketleri işler, gecikmeli yazmalar için `IHA_BOLUMLEME_BEKLE_S` bekler ve boşalan eski stream'leri siler.
+3. Yeni düzenin shard'ları lider seçer ama eski düzen tamamen boşalana kadar işleme başlamaz. Böylece bir İHA'nın paketleri yine sırasıyla işlenir.
+4. Son eski shard boşalınca durum `TAMAM` olur ve arayüzde `BOLUMLEME` olayı görünür.
+
+Geçiş boyunca paket kaybolmaz ve iki kez işlenmez. Yeni paketler geçiş süresince (birkaç saniye) stream'lerde bekler. Gerçek Redis'le yapılan test, simülatör veri basarken 2'den 3 shard'a geçer ve her İHA'nın her paketinin bir kez ve sırasıyla işlendiğini doğrular. Güvenli kurulumda bu komut `yonetici` kullanıcısıyla çalıştırılır.
+
 ## Yapılandırma
 
 Tüm ayarlar ortam değişkenleriyle değiştirilebilir. Tam liste ve açıklamalar: [.env.example](.env.example). En önemlileri:
@@ -137,7 +153,7 @@ Tüm ayarlar ortam değişkenleriyle değiştirilebilir. Tam liste ve açıklama
 | `IHA_REDIS_SENTINEL` | boş | `host:26379,host2:26379` verilirse Redis de Sentinel ile yedekli olur |
 | `IHA_LIDER_KIRA_MS` | `3000` | Aktif sunucu bu süre sessiz kalırsa yedek devralır |
 | `IHA_HEARTBEAT_S` | `1.0` | Heartbeat / kira yenileme aralığı |
-| `IHA_SHARD_SAYISI` | `1` | İHA'ların bölüneceği shard sayısı (her shard'ın ayrı lideri olur) |
+| `IHA_SHARD_SAYISI` | `1` | Kümenin ilk kurulumundaki shard sayısı; sonra `python -m iha bolumle` ile değişir |
 | `IHA_LOG_JSON` | `0` | `1` ise loglar JSON satırları olarak basılır |
 
 ## Anomali tespiti

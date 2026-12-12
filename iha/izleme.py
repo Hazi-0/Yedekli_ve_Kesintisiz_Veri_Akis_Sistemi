@@ -32,13 +32,6 @@ class SunucuDurumu:
         return self.rol != CEVRIMDISI
 
 
-def _shard_sayisi(r: Any) -> int:
-    try:
-        return max(1, int(r.get(cfg.ANAHTAR_SHARD_SAYISI) or 1))
-    except (TypeError, ValueError):
-        return 1
-
-
 def kume_durumu(r: Any) -> dict[str, Any]:
     """Lider, sunucuların durumu ve akış istatistiklerini tek sözlükte döner.
 
@@ -47,8 +40,15 @@ def kume_durumu(r: Any) -> dict[str, Any]:
     lidersiz shard varsa None'dır (arayüz bunu DEGRADE sayar).
     """
     simdi = time.time()
-    n = _shard_sayisi(r)
-    anahtarlar = [cfg.shard_anahtarlari(k, n) for k in range(n)]
+    duzen = cfg.duzen_oku(r)
+    n = duzen.sayi
+    anahtarlar = [cfg.shard_anahtarlari(k, n, duzen.nesil) for k in range(n)]
+    # Geçiş sürerken önceki düzenin stream'leri de bekleyen/okunmamış sayılır.
+    eski_anahtarlar = (
+        [cfg.shard_anahtarlari(k, duzen.onceki_sayi, duzen.onceki_nesil) for k in range(duzen.onceki_sayi)]
+        if duzen.gecis
+        else []
+    )
     idler = sorted(r.smembers(cfg.ANAHTAR_SUNUCU_KUMESI) or [])
     pipe = r.pipeline(transaction=False)
     for sid in idler:
@@ -93,7 +93,7 @@ def kume_durumu(r: Any) -> dict[str, Any]:
 
     bekleyen = 0
     gecikme: int | None = None
-    for a in anahtarlar:
+    for a in anahtarlar + eski_anahtarlar:
         try:
             bekleyen += int(r.xpending(a.stream, cfg.TUKETICI_GRUBU).get("pending", 0))
         except Exception:  # noqa: BLE001
@@ -111,6 +111,11 @@ def kume_durumu(r: Any) -> dict[str, Any]:
         "shard_sayisi": n,
         "shard_liderleri": shard_liderleri,
         "lidersiz_shard": lidersiz,
+        "bolumleme": {
+            "nesil": duzen.nesil,
+            "durum": duzen.durum,
+            "onceki_sayi": duzen.onceki_sayi if duzen.gecis else None,
+        },
         "son_seq": int(son_seq) if son_seq is not None else None,
         "sistem": sistem or "CALISIYOR",
         "ihalar": {k: int(v) for k, v in (iha_seq or {}).items()},
@@ -140,6 +145,9 @@ def _yazdir(d: dict[str, Any]) -> None:
             + "  ".join(f"{k}:{v or 'YOK!'}" for k, v in sorted(d["shard_liderleri"].items()))
             + f"   (lidersiz {d['lidersiz_shard']})"
         )
+    b = d.get("bolumleme") or {}
+    if b.get("durum") == cfg.GECIS:
+        print(f"YENİDEN BÖLÜMLEME SÜRÜYOR: {b['onceki_sayi']} -> {d['shard_sayisi']} shard (nesil {b['nesil']})")
     print(f"Onay bekleyen: {d['bekleyen']}   okunmamış: {d['okunmamis']}")
     if d.get("ihalar"):
         print("İHA'lar: " + ", ".join(f"{k} (seq {v})" for k, v in sorted(d["ihalar"].items())))

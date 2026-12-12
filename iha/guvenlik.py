@@ -39,9 +39,10 @@ BAGLANTI = "+ping +hello +auth +client|setname +client|id +select +echo"
 
 ROLLER: dict[str, str] = {
     "simulator": (
-        f"~{cfg.STREAM_TELEMETRI} ~{cfg.STREAM_TELEMETRI}:* %R~{cfg.ANAHTAR_SISTEM_DURUMU} "
+        f"~{cfg.STREAM_TELEMETRI} ~{cfg.STREAM_TELEMETRI}:* "
+        f"%R~{cfg.ANAHTAR_BOLUMLEME} %R~{cfg.ANAHTAR_SHARD_SAYISI} %R~{cfg.ANAHTAR_SISTEM_DURUMU} "
         f"&{cfg.KANAL_TELEMETRI} &{cfg.KANAL_ACIL} "
-        f"{BAGLANTI} +xadd +publish +subscribe +unsubscribe +get"
+        f"{BAGLANTI} +xadd +publish +subscribe +unsubscribe +get +hgetall"
     ),
     "sunucu": (
         "~iha:* " + " ".join(f"&{k}" for k in KANALLAR_HEPSI) + f" {BAGLANTI} "

@@ -161,6 +161,57 @@ def test_bolumlenmis_kume_kill9_veri_kaybi_yok(redis_sunucu):
                     p.kill()
 
 
+def test_calisirken_yeniden_bolumleme(redis_sunucu):
+    """Simülatör veri basarken 2 shard'dan 3'e geçilir: kayıp, tekrar ve
+    İHA başına sıra bozulması olmamalı."""
+    port, r = redis_sunucu
+    ortam = {
+        "IHA_SHARD_SAYISI": "2",
+        "IHA_DENGELEME_S": "0.5",
+        "IHA_DUZEN_YENILE_S": "0.2",
+        "IHA_BOLUMLEME_BEKLE_S": "1.0",
+    }
+    surecler = {sid: baslat(port, "sunucu", "--id", sid, **ortam) for sid in ("sunucu-1", "sunucu-2")}
+    try:
+        assert bekle(lambda: r.get("iha:lider:0") and r.get("iha:lider:1"))
+        ADET, IHA = 120, 4
+        sim_arg = ["--periyot", "0.05", "--adet", str(ADET), "--seed", "9", "--iha-sayisi", str(IHA)]
+        surecler["simulator"] = baslat(port, "simulator", *sim_arg, **ortam)
+        assert bekle(lambda: r.xlen("iha:islenmis") >= 100)
+        sonuc = subprocess.run(
+            [sys.executable, "-m", "iha", "bolumle", "--sayi", "3", "--bekle", "30"],
+            cwd=KOK,
+            env={**os.environ, "IHA_REDIS_PORT": str(port), "PYTHONPATH": str(KOK), "IHA_LOG": "WARNING"},
+            capture_output=True,
+            text=True,
+            timeout=40,
+        )
+        assert sonuc.returncode == 0, sonuc.stderr
+        assert surecler["simulator"].wait(30) == 0
+
+        beklenen = {(f"IHA-{i}", s) for i in range(1, IHA + 1) for s in range(1, ADET + 1)}
+
+        def paketler():
+            return [json.loads(x["veri"]) for _, x in r.xrange("iha:islenmis")]
+
+        assert bekle(lambda: {(p["iha_id"], p["seq"]) for p in paketler()} == beklenen, 20)
+        assert len(paketler()) == len(beklenen), "tekrar işlenen paket var"
+        son: dict[str, int] = {}
+        for p in paketler():
+            assert p["seq"] > son.get(p["iha_id"], 0), f"sıra bozuldu: {p['iha_id']} {p['seq']}"
+            son[p["iha_id"]] = p["seq"]
+        assert all(r.get(f"iha:lider:n1:{k}") for k in range(3))
+        assert {r.get(f"iha:lider:n1:{k}") for k in range(3)} == {"sunucu-1", "sunucu-2"}
+    finally:
+        for p in surecler.values():
+            if p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+
+
 def test_stop_simulatoru_durdurur(redis_sunucu):
     port, r = redis_sunucu
     sim = baslat(port, "simulator", "--periyot", "0.05", "--stop-cikis")

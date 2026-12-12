@@ -30,3 +30,9 @@ groups:
         labels: {seviye: uyari}
         annotations:
           ozet: "10 dakikada 3'ten fazla liderlik değişimi; ağ veya sunucu kararsız olabilir."
+      - alert: BolumlemeTakildi
+        expr: max(iha_bolumleme_gecis) == 1
+        for: 2m
+        labels: {seviye: uyari}
+        annotations:
+          ozet: "Yeniden bölümleme 2 dakikadır bitmedi; eski shard'ları boşaltacak sunucu var mı?"

@@ -13,6 +13,7 @@ KOMUTLAR = {
     "kayit": ("iha.kayit", "Uçuş kaydını dışa aktar / yeniden oynat"),
     "komut": ("iha.komut", "Sisteme komut gönder (stop, devam, devret)"),
     "guvenlik": ("iha.guvenlik", "Redis ACL kullanıcıları ve TLS sertifikaları üret"),
+    "bolumle": ("iha.bolumle", "Çalışan kümede shard sayısını değiştir (yeniden bölümleme)"),
     "kaos": ("iha.kaos", "Redis önünde gecikme/kopma/bölünme enjekte eden vekil"),
 }
 
