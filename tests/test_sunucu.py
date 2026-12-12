@@ -271,3 +271,32 @@ def test_failoverdan_sonra_gec_gelen_eski_paket_tekrar_sanilmaz(ikili, r, ayarla
     s2.ayarlar.failover.sahiplen_min_bosta_ms = 0
     s2._sahipsizleri_al()
     assert sorted(islenen_seqler(r)) == [1, 2, 3, 4, 5, 6]
+
+
+def test_isleme_geride_kalsa_da_paket_kaybolmaz_ve_stream_kirpilir(ayarlar, fabrika, r):
+    """Sunucu yokken biriken paketler eski maxlen sınırını aşsa bile silinmez;
+    işlendikten sonra stream yalnızca onaylanan kısım kadar kırpılır."""
+    from iha.simulator import Yayinci
+
+    ayarlar.failover.stream_maxlen = 50
+    y = Yayinci(ayarlar, fabrika)
+    for seq in range(1, 501):
+        v = {"ts": float(seq), "seq": seq, "hiz": 200.0, "irtifa": 3000.0, "batarya": 80.0, "x": 39.5, "y": 32.5}
+        assert y.gonder({**v, "oturum": "o1"})
+    assert r.xlen(cfg.STREAM_TELEMETRI) == 500
+    s = Sunucu("sunucu-1", ayarlar, fabrika)
+    for _ in range(10):
+        s.adim()
+    assert s.islenen == 500
+    s.shardlar[0].kirp()
+    assert r.xlen(cfg.STREAM_TELEMETRI) < 100  # yaklaşık kırpma (~)
+    assert r.xpending(cfg.STREAM_TELEMETRI, cfg.TUKETICI_GRUBU)["pending"] == 0
+
+
+def test_kirpma_onay_bekleyenleri_silmez(ayarlar, fabrika, r):
+    gonder(r, 1, 10)
+    s = Sunucu("sunucu-1", ayarlar, fabrika)
+    s.adim()
+    r.xreadgroup(cfg.TUKETICI_GRUBU, "olu-sunucu", {cfg.STREAM_TELEMETRI: ">"}, count=10)  # okundu, onaylanmadı
+    s.shardlar[0].kirp()
+    assert r.xlen(cfg.STREAM_TELEMETRI) == 10

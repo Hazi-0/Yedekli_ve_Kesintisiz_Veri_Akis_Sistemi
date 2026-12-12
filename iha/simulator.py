@@ -186,7 +186,7 @@ class Yayinci:
         pipe.xadd(
             cfg.telemetri_stream(tm.iha_kimligi(paket), d.sayi, d.nesil),
             {"veri": govde},
-            maxlen=self.ayarlar.failover.stream_maxlen,
+            maxlen=self.ayarlar.failover.telemetri_ust_sinir,
             approximate=True,
         )
         pipe.publish(cfg.KANAL_TELEMETRI, govde)

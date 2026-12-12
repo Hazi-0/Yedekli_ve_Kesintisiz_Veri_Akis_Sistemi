@@ -192,7 +192,12 @@ class FailoverAyarlari:
     heartbeat_ttl_s: int = field(default_factory=lambda: _env_int("IHA_HEARTBEAT_TTL_S", 4))
     # Ölen tüketicinin onaylanmamış mesajları bu kadar boşta kaldıysa devralınır.
     sahiplen_min_bosta_ms: int = field(default_factory=lambda: _env_int("IHA_SAHIPLEN_MS", 2000))
+    # İşlenmiş sonuç akışının (iha:islenmis) yaklaşık uzunluk sınırı.
     stream_maxlen: int = field(default_factory=lambda: _env_int("IHA_STREAM_MAXLEN", 10000))
+    # Ham telemetri akışları için acil durum üst sınırı. Normalde akış, sunucular
+    # işleyip onayladıkça kırpılır (XTRIM MINID); bu sınır yalnızca hiç sunucu
+    # çalışmazken Redis belleğini korur. Aşılırsa en eski işlenmemiş paketler düşer.
+    telemetri_ust_sinir: int = field(default_factory=lambda: _env_int("IHA_TELEMETRI_UST_SINIR", 1_000_000))
     # Bölümlemede iki yük dengeleme adımı arasındaki en kısa süre.
     dengeleme_s: float = field(default_factory=lambda: _env_float("IHA_DENGELEME_S", 3.0))
     # Üreticiler küme düzenini bu aralıkla yeniden okur.

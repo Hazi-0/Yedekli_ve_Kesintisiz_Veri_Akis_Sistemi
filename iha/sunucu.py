@@ -75,6 +75,18 @@ def _gecikme(veri: Any, simdi: float) -> float | None:
     return max(0.0, gecikme)  # saat farkı nedeniyle negatif çıkabilir
 
 
+def _akis_yok(e: Exception) -> bool:
+    """Stream veya tüketici grubu silinmiş mi (ör. boşaltılan eski düzen shard'ı)?"""
+    metin = str(e)
+    return "NOGROUP" in metin or "no such key" in metin.lower()
+
+
+def _kimlik_sirasi(stream_id: str | bytes) -> tuple[int, int]:
+    metin = stream_id.decode() if isinstance(stream_id, bytes) else str(stream_id)
+    ms, _, sira = metin.partition("-")
+    return int(ms), int(sira or 0)
+
+
 def _kimlik(veri: Any) -> tuple[str, int] | None:
     """Tekrar ayıklama için (anahtar, seq). Oturum bilgisi yoksa None (ayıklanmaz)."""
     if not isinstance(veri, dict) or not veri.get("oturum"):
@@ -109,6 +121,7 @@ class Shard:
         self.devret_bekle_kadar = 0.0
         self.son_sahiplenme = 0.0
         self.lidersiz_ilk = 0.0  # lidersiz görüldüğü ilk an (0 = lideri var)
+        self.son_kirpma = 0.0
 
     @property
     def etiket(self) -> str:
@@ -256,6 +269,33 @@ class Shard:
         self.dusur(neden)
 
     # --- işleme --------------------------------------------------------------
+    def kirp(self) -> int:
+        """İşlenip onaylanmış girdileri stream'den siler (XTRIM MINID).
+
+        Sınır, tüketici grubunun son teslim ettiği kimlik ile en eski
+        onaylanmamış kimliğin küçüğüdür; okunmamış veya onay bekleyen hiçbir
+        paket silinmez. Böylece işleme geride kalsa bile (geri basınç) veri
+        kaybolmaz, stream yalnızca işlenmiş kısım kadar kısalır.
+        """
+        self.son_kirpma = time.monotonic()
+        son_teslim = None
+        try:
+            gruplar = self.r.xinfo_groups(self.a.stream)
+        except Exception as e:  # noqa: BLE001
+            if _akis_yok(e):
+                return 0
+            raise
+        for g in gruplar:
+            if g.get("name") == cfg.TUKETICI_GRUBU:
+                son_teslim = g.get("last-delivered-id")
+        if not son_teslim or son_teslim in ("0-0", b"0-0"):
+            return 0
+        bekleyen = self.r.xpending(self.a.stream, cfg.TUKETICI_GRUBU)
+        sinir = bekleyen.get("min") if bekleyen.get("pending") else None
+        if not sinir or _kimlik_sirasi(sinir) > _kimlik_sirasi(son_teslim):
+            sinir = son_teslim
+        return int(self.r.xtrim(self.a.stream, minid=sinir, approximate=True) or 0)
+
     def sahipsizleri_al(self) -> None:
         """Ölen tüketicilerin onaylamadığı paketleri devralır ve işler."""
         s = self.s
@@ -569,7 +609,16 @@ class Sunucu:
     def _eski_bosalt(self, sh: Shard) -> None:
         """Lideri olduğumuz eski düzen shard'ını boşaltır; boşaldıysa bildirir."""
         assert self.r is not None
-        cevap = self.r.xreadgroup(cfg.TUKETICI_GRUBU, self.id, {sh.a.stream: ">"}, count=500)
+        try:
+            cevap = self.r.xreadgroup(cfg.TUKETICI_GRUBU, self.id, {sh.a.stream: ">"}, count=500)
+        except Exception as e:  # noqa: BLE001
+            if not _akis_yok(e):
+                raise
+            # Başka bir sunucu shard'ı boşaltıp stream'i silmiş.
+            sh.birak("Eski düzen shard'ı zaten boşaltılmış", bekle_s=0)
+            if sh in self.eski:
+                self.eski.remove(sh)
+            return
         mesajlar = cevap[0][1] if cevap else []
         if mesajlar:
             sh.isle(mesajlar)
@@ -586,10 +635,11 @@ class Sunucu:
         pipe.expire(anahtar, TEKRAR_TTL_S)
         pipe.scard(anahtar)
         biten = pipe.execute()[-1]
+        # Boşalan eski stream'in içinde işlenmemiş veri yok; yer kaplamasın.
+        # Kilit hâlâ bizdeyken silinir, sonra liderlik bırakılır.
+        self.r.delete(sh.a.stream)
         sh.birak("Eski düzen shard'ı boşaltıldı", bekle_s=0)
         self.eski.remove(sh)
-        # Boşalan eski stream'in içinde işlenmemiş veri yok; yer kaplamasın.
-        self.r.delete(sh.a.stream)
         log.info("%s boşaltıldı (%d/%d).", sh.etiket.strip(), biten, d.onceki_sayi)
         if biten >= d.onceki_sayi:
             self._gecisi_bitir()
@@ -800,6 +850,8 @@ class Sunucu:
             for sh in self.tum_lider:
                 if time.monotonic() - sh.son_sahiplenme > 5.0:
                     sh.sahipsizleri_al()
+                if sh.isleyebilir and time.monotonic() - sh.son_kirpma > 1.0:
+                    sh.kirp()
             for sh in [x for x in self.eski if x.rol == AKTIF]:
                 self._eski_bosalt(sh)
             liderler = [sh for sh in self.lider_shardlar if sh.isleyebilir]
