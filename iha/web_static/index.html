@@ -289,6 +289,16 @@ function haritaGuncelle(zorla) {
     r.filter((n) => n[2]).slice(-100).forEach((n) =>
       L.circleMarker([n[0], n[1]], { radius: 4, stroke: false, fillColor: "#ff453a", fillOpacity: 0.9 }).addTo(k.anomaliler));
   });
+  // Birbirine tehlikeli yaklaşan çiftleri kesik kırmızı çizgiyle bağla
+  if (!harita.yakin) harita.yakin = L.layerGroup().addTo(harita.L);
+  harita.yakin.clearLayers();
+  (durum.kume.yakin_ciftler || []).forEach(([a, b]) => {
+    const ra = durum.ihalar[a]?.rota, rb = durum.ihalar[b]?.rota;
+    if (!ra?.length || !rb?.length) return;
+    const pa = ra[ra.length - 1], pb = rb[rb.length - 1];
+    L.polyline([[pa[0], pa[1]], [pb[0], pb[1]]], { color: "#ff453a", weight: 3, dashArray: "6 6" })
+      .bindTooltip(`Yakınlaşma: ${a} ↔ ${b}`).addTo(harita.yakin);
+  });
   if (!harita.ilkOdak && durum.secili && durum.ihalar[durum.secili]?.rota.length) { haritaOrtala(); harita.ilkOdak = true; }
 }
 
@@ -311,6 +321,7 @@ function ciz() {
   if (ks.bolumleme && ks.bolumleme.durum === "GECIS")
     $("lider").textContent += `  (yeniden bölümleme: ${ks.bolumleme.onceki_sayi} → ${ks.shard_sayisi})`;
   if ((ks.sessiz_ihalar || []).length) $("lider").textContent += `  ⚠ Veri gelmiyor: ${ks.sessiz_ihalar.join(", ")}`;
+  if ((ks.yakin_ciftler || []).length) $("lider").textContent += `  ⚠ Yakınlaşma: ${ks.yakin_ciftler.map((c) => c.join("↔")).join(", ")}`;
   const d = durum.ihalar[durum.secili];
   if (d) {
     for (const k of ["hiz", "irtifa", "batarya", "seq"]) if (k in d.veri) $("d-" + k).textContent = d.veri[k];

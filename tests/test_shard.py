@@ -209,3 +209,17 @@ def test_eski_konumla_yakinlik_bildirilmez(shard_ayarlar, fabrika, r):
     _konumlu(r, "IHA-3", 1, 10.0, 10.0)
     calistir([s], 0.3)
     assert r.geopos(cfg.ANAHTAR_KONUM, "IHA-3") == [None]
+
+
+def test_yakin_ciftler_kume_durumunda_gorunur(shard_ayarlar, fabrika, r):
+    from iha.izleme import kume_durumu
+
+    s = Sunucu("s0", shard_ayarlar, fabrika)
+    calistir([s], 0.5)
+    _konumlu(r, "IHA-1", 1, 39.5, 32.5)
+    _konumlu(r, "IHA-2", 1, 39.5, 32.5005)
+    calistir([s], 0.4)
+    assert kume_durumu(r)["yakin_ciftler"] == [["IHA-1", "IHA-2"]]
+    # Eski kayıt artık yakın sayılmaz.
+    r.zadd(cfg.ANAHTAR_YAKIN_CIFTLER, {"IHA-1|IHA-2": time.time() - 60})
+    assert kume_durumu(r)["yakin_ciftler"] == []

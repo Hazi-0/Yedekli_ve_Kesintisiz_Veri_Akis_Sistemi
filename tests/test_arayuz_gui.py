@@ -156,3 +156,7 @@ def test_rota_sekmesinde_bolgeler(ayarlar, fabrika, tmp_path, monkeypatch):
 def test_lider_metninde_sessiz_ihalar():
     assert "Veri gelmiyor: IHA-2, IHA-3" in arayuz.lider_metni({"lider": "s1", "sessiz_ihalar": ["IHA-2", "IHA-3"]})
     assert "Veri gelmiyor" not in arayuz.lider_metni({"lider": "s1", "sessiz_ihalar": []})
+
+
+def test_lider_metninde_yakin_ciftler():
+    assert "Yakınlaşma: IHA-1↔IHA-2" in arayuz.lider_metni({"lider": "s1", "yakin_ciftler": [["IHA-1", "IHA-2"]]})
