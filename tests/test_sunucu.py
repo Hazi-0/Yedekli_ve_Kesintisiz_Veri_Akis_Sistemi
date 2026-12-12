@@ -300,3 +300,22 @@ def test_kirpma_onay_bekleyenleri_silmez(ayarlar, fabrika, r):
     r.xreadgroup(cfg.TUKETICI_GRUBU, "olu-sunucu", {cfg.STREAM_TELEMETRI: ">"}, count=10)  # okundu, onaylanmadı
     s.shardlar[0].kirp()
     assert r.xlen(cfg.STREAM_TELEMETRI) == 10
+
+
+def test_baglanti_hazirligindaki_hata_sureci_cokertmez(ayarlar, fabrika, r, monkeypatch):
+    s = Sunucu("sunucu-1", ayarlar, fabrika)
+    cagri = {"n": 0}
+    asil = s.shardlar[0].grup_olustur
+
+    def bozuk():
+        cagri["n"] += 1
+        if cagri["n"] == 1:
+            raise ConnectionError("Connection reset by peer")
+        asil()
+
+    monkeypatch.setattr(s.shardlar[0], "grup_olustur", bozuk)
+    s.adim()  # hata yutulur, bağlantı sıfırlanır
+    assert s.r is None and not s.redis_bagli
+    for _ in range(3):
+        s.adim()
+    assert s.rol == AKTIF

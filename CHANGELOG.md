@@ -5,6 +5,9 @@ Sürüm numaraları [anlamsal sürümlemeye](https://semver.org/lang/tr/) uyar.
 ## 2.5.0
 
 - Web arayüzü güvenliği: CSRF koruması (komutlarda JSON zorunlu, farklı `Origin` reddedilir), DNS rebinding koruması (anahtarsız modda yalnızca yerel `Host`), `Content-Security-Policy`, `X-Frame-Options: DENY` (STOP düğmesine tıklatma saldırısına karşı), eşzamanlı akış bağlantısı sınırı (`IHA_WEB_AZAMI_ISTEMCI`), hatalı isteklerde çökmeme, komut sonrası Redis bağlantısının kapatılması.
+- **Düzeltme:** Sunucu, Redis'e bağlandıktan hemen sonraki hazırlık adımlarında (tüketici grubu oluşturma, düzen okuma) ağ hatası alırsa süreç çöküyordu. Artık bağlantıyı sıfırlayıp yeniden deniyor.
+- **Düzeltme:** Ağ arızası altında yeniden bölümleme bazen bitmiyordu: son eski shard'ı boşaltan sunucunun bağlantısı `TAMAM` yazmadan koparsa geçiş takılı kalıyordu; artık herhangi bir sunucu tamamlıyor. Boşaltılıp silinmiş eski stream'ler yeniden oluşturulmuyor.
+- Yeni kaos testi: bölümlemeli kümede ağ arızası sürerken yeniden bölümleme, her paket tam olarak bir kez.
 - `python -m iha --version`.
 - CI: kapsam raporu (en az %75), CodeQL güvenlik taraması, Dependabot. `pre-commit` yapılandırması.
 

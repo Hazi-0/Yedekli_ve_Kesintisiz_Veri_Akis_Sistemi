@@ -77,8 +77,8 @@ def _gecikme(veri: Any, simdi: float) -> float | None:
 
 def _akis_yok(e: Exception) -> bool:
     """Stream veya tüketici grubu silinmiş mi (ör. boşaltılan eski düzen shard'ı)?"""
-    metin = str(e)
-    return "NOGROUP" in metin or "no such key" in metin.lower()
+    metin = str(e).lower()
+    return "nogroup" in metin or "no such key" in metin or "requires the key to exist" in metin
 
 
 def _kimlik_sirasi(stream_id: str | bytes) -> tuple[int, int]:
@@ -143,11 +143,13 @@ class Shard:
         return self.s.r
 
     def grup_olustur(self) -> None:
+        # Eski düzenin stream'i yoksa zaten boşaltılıp silinmiştir; yeniden yaratılmaz.
         try:
-            self.r.xgroup_create(self.a.stream, cfg.TUKETICI_GRUBU, id="0", mkstream=True)
+            self.r.xgroup_create(self.a.stream, cfg.TUKETICI_GRUBU, id="0", mkstream=not self.eski)
         except Exception as e:  # noqa: BLE001
-            if "BUSYGROUP" not in str(e):
-                raise
+            if "BUSYGROUP" in str(e) or (self.eski and _akis_yok(e)):
+                return
+            raise
 
     # --- lider seçimi --------------------------------------------------------
     def kira_yenile(self) -> None:
@@ -596,6 +598,10 @@ class Sunucu:
             for sh in [x for x in self.eski if x.no in bosalan]:
                 sh.birak("Eski düzen shard'ı boşaltıldı", bekle_s=0)
                 self.eski.remove(sh)
+            if len(bosalan) >= yeni.onceki_sayi:
+                # Tüm eski shard'lar boşalmış ama geçişi bitiren sunucu (ör. bağlantısı
+                # koptuğu için) TAMAM yazamamış olabilir: herhangi bir sunucu bitirir.
+                self._gecisi_bitir()
         elif self.eski or onceki.gecis:
             for sh in self.eski:
                 sh.birak("Yeniden bölümleme tamamlandı", bekle_s=0)
@@ -614,10 +620,11 @@ class Sunucu:
         except Exception as e:  # noqa: BLE001
             if not _akis_yok(e):
                 raise
-            # Başka bir sunucu shard'ı boşaltıp stream'i silmiş.
-            sh.birak("Eski düzen shard'ı zaten boşaltılmış", bekle_s=0)
-            if sh in self.eski:
-                self.eski.remove(sh)
+            # Stream yok: başka bir sunucu boşaltıp silmiş ya da shard'a hiç veri
+            # gelmemiş. İşlenecek bir şey kalmadığı için (gecikmeli yazma süresi
+            # dolunca) boşalmış sayılır.
+            if time.monotonic() - self._gecis_goruldu >= self.ayarlar.failover.bolumleme_bekle_s:
+                self._bosaldi_isaretle(sh, sil=False)
             return
         mesajlar = cevap[0][1] if cevap else []
         if mesajlar:
@@ -628,6 +635,10 @@ class Sunucu:
         if int(self.r.xpending(sh.a.stream, cfg.TUKETICI_GRUBU).get("pending", 0)) > 0:
             sh.sahipsizleri_al()
             return
+        self._bosaldi_isaretle(sh, sil=True)
+
+    def _bosaldi_isaretle(self, sh: Shard, sil: bool) -> None:
+        assert self.r is not None
         d = self.duzen
         anahtar = cfg.ONEK_BOSALAN + str(d.onceki_nesil)
         pipe = self.r.pipeline(transaction=False)
@@ -635,11 +646,13 @@ class Sunucu:
         pipe.expire(anahtar, TEKRAR_TTL_S)
         pipe.scard(anahtar)
         biten = pipe.execute()[-1]
-        # Boşalan eski stream'in içinde işlenmemiş veri yok; yer kaplamasın.
-        # Kilit hâlâ bizdeyken silinir, sonra liderlik bırakılır.
-        self.r.delete(sh.a.stream)
+        if sil:
+            # Boşalan eski stream'in içinde işlenmemiş veri yok; yer kaplamasın.
+            # Kilit hâlâ bizdeyken silinir, sonra liderlik bırakılır.
+            self.r.delete(sh.a.stream)
         sh.birak("Eski düzen shard'ı boşaltıldı", bekle_s=0)
-        self.eski.remove(sh)
+        if sh in self.eski:
+            self.eski.remove(sh)
         log.info("%s boşaltıldı (%d/%d).", sh.etiket.strip(), biten, d.onceki_sayi)
         if biten >= d.onceki_sayi:
             self._gecisi_bitir()
@@ -840,7 +853,14 @@ class Sunucu:
 
     def adim(self) -> None:
         """Ana döngünün bir turu (testlerde doğrudan çağrılabilir)."""
-        if not self._baglan():
+        try:
+            if not self._baglan():
+                return
+        except Exception as e:  # noqa: BLE001
+            # Bağlantı kurulduktan hemen sonraki hazırlık adımları (grup oluşturma,
+            # düzen okuma) da ağ hatası alabilir; süreç çökmemeli, yeniden denemeli.
+            self._baglanti_koptu(e)
+            self.bitir.wait(0.5)
             return
         try:
             self._komutlari_oku()
