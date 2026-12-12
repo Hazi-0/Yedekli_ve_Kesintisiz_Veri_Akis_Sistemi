@@ -33,4 +33,4 @@ jobs:
       - name: redis-server kur (entegrasyon/kaos testi için)
         run: sudo apt-get update && sudo apt-get install -y redis-server
       - run: pip install -r requirements-dev.txt
-      - run: pytest -v
+      - run: pytest -v --cov --cov-report=term --cov-report=markdown-append:$GITHUB_STEP_SUMMARY --cov-fail-under=75

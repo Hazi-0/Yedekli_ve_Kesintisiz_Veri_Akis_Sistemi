@@ -20,6 +20,11 @@ KOMUTLAR = {
 
 
 def main() -> None:
+    if len(sys.argv) >= 2 and sys.argv[1] in ("--version", "-V", "surum"):
+        from . import __version__
+
+        print(f"iha {__version__}")
+        return
     if len(sys.argv) < 2 or sys.argv[1] not in KOMUTLAR:
         print("Kullanım: python -m iha <komut> [seçenekler]\n\nKomutlar:")
         for ad, (_, aciklama) in KOMUTLAR.items():

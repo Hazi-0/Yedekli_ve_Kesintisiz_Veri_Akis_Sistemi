@@ -1,6 +1,9 @@
 # İHA Telemetrisi için Yedekli ve Kesintisiz Veri Akışı
 
 [![CI](https://github.com/Hazi-0/Yedekli_ve_Kesintisiz_Veri_Akis_Sistemi/actions/workflows/ci.yml/badge.svg)](https://github.com/Hazi-0/Yedekli_ve_Kesintisiz_Veri_Akis_Sistemi/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/Hazi-0/Yedekli_ve_Kesintisiz_Veri_Akis_Sistemi/actions/workflows/codeql.yml/badge.svg)](https://github.com/Hazi-0/Yedekli_ve_Kesintisiz_Veri_Akis_Sistemi/actions/workflows/codeql.yml)
+![Python](https://img.shields.io/badge/python-3.10%20%7C%203.12%20%7C%203.13-blue)
+![Lisans](https://img.shields.io/badge/lisans-MIT-green)
 
 Bir İHA'nın yer istasyonuna gönderdiği telemetri verisini simüle eden, bu veriyi **Redis Streams** üzerinden **aktif/yedek iki sunucuya** taşıyan, aktif sunucu çöktüğünde **otomatik failover** yapan ve gelen veride **çok katmanlı anomali tespiti** yapan bir Python projesi.
 
@@ -15,7 +18,7 @@ Amaç, komuta-kontrol sistemlerinde verinin nasıl kesintisiz akması gerektiği
 - **Simülatör tarafında tampon:** Redis'e ulaşılamazsa paketler yerelde biriktirilir ve bağlantı dönünce sırasıyla gönderilir.
 - **Çok katmanlı anomali tespiti:** sınır kontrolü, değişim hızı, konum sıçraması (haversine), batarya davranışı, kayıp/tekrar/sırası bozuk paket, düşük batarya ve EWMA z-skoru ile istatistiksel tespit.
 - **Arayüz:** sunucuların gerçek rolleri, sistem modu (NORMAL / YEDEKSİZ / DEGRADE / DURDURULDU), canlı grafikler, olay günlüğü, onaylı acil STOP, failover tatbikatı, CSV uçuş kaydı. Hiç sunucu kalmasa bile arayüz ham veriyi kendisi doğrulamaya devam eder.
-- **Web arayüzü:** `python -m iha web` ile tarayıcıdan canlı izleme (Server-Sent Events): sunucu kartları, grafikler, olay günlüğü, anahtarla korunan komut butonları ve **harita üzerinde rota** (OpenStreetMap altlığı, Leaflet gömülü). İnternet yoksa ya da `IHA_HARITA_KATMANI=kapali` verilirse çevrimdışı çizime geçer; kendi karo sunucunuz `IHA_HARITA_KATMANI=https://.../{z}/{x}/{y}.png` ile verilebilir. Ek Python bağımlılığı gerektirmez.
+- **Web arayüzü:** `python -m iha web` ile tarayıcıdan canlı izleme (Server-Sent Events): sunucu kartları, grafikler, olay günlüğü, anahtarla korunan komut butonları (CSRF ve DNS rebinding korumalı) ve **harita üzerinde rota** (OpenStreetMap altlığı, Leaflet gömülü). İnternet yoksa ya da `IHA_HARITA_KATMANI=kapali` verilirse çevrimdışı çizime geçer; kendi karo sunucunuz `IHA_HARITA_KATMANI=https://.../{z}/{x}/{y}.png` ile verilebilir. Ek Python bağımlılığı gerektirmez.
 - **Ağ kaosu testi:** `python -m iha kaos` Redis önüne gecikme ekleyen, bağlantıları rastgele koparan ve ağı periyodik olarak bölen bir vekil koyar. Otomatik test bu koşullar altında her paketin tam olarak bir kez işlendiğini doğrular.
 - **Ölçülmüş performans:** `python -m iha yuk` ile yük testi. 4 vCPU'luk tek makinede tek shard saniyede ~8 bin paket işliyor; 4 shard / 4 sunucu 15 bin paket/s'yi 45 ms p95 gecikmeyle karşılıyor. Aşırı yükte paket kaybolmuyor, yalnızca gecikme artıyor. Ayrıntı: [docs/YUK_TESTI.md](docs/YUK_TESTI.md)
 - **İzleme:** Prometheus + Grafana panosu ve uyarı kuralları (lider yok, iki lider, yedek yok, paket kaybı, sık failover) `docker compose --profile izleme up` ile gelir. Arayüzde İHA rotaları harita benzeri bir sekmede çizilir.
@@ -181,9 +184,11 @@ pip install -r requirements-dev.txt
 pytest            # birim testleri + (redis-server kuruluysa) kill -9 kaos testi
 ruff check .
 mypy              # tip denetimi
+pytest --cov      # kapsam raporu
+pre-commit install  # (isteğe bağlı) her commit'te ruff
 ```
 
-CI, her push ve PR'da Python 3.10, 3.12 ve 3.13 üzerinde testleri, lint'i ve tip denetimini çalıştırır.
+CI, her push ve PR'da Python 3.10, 3.12 ve 3.13 üzerinde testleri (en az %75 kapsam), lint'i ve tip denetimini çalıştırır. CodeQL kodu güvenlik açıklarına karşı tarar, Dependabot bağımlılıkları güncel tutar. Değişiklikler: [CHANGELOG.md](CHANGELOG.md).
 
 ## Proje yapısı
 
