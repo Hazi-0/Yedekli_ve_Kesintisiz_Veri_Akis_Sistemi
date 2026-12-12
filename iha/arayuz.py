@@ -396,7 +396,8 @@ class Uygulama(ctk.CTk):
         yas = m.veri_yasi(simdi)
         yas_metin = "veri bekleniyor" if yas is None else f"{yas:.1f} s önce"
         gecikme = "" if m.gecikme_s is None else f"   •   Gecikme: {m.gecikme_s * 1000:.0f} ms"
-        self.lbl_kaynak.configure(text=f"İşleyen: {m.isleyen or '-'}   •   Son veri: {yas_metin}{gecikme}")
+        menzil = f"   •   {m.menzil_metni}" if m.menzil_metni else ""
+        self.lbl_kaynak.configure(text=f"İşleyen: {m.isleyen or '-'}   •   Son veri: {yas_metin}{gecikme}{menzil}")
         if self.uyari_until < simdi:
             self.lbl_uyari.configure(text="")
 

@@ -63,6 +63,10 @@ TEKRAR_TTL_S = 24 * 3600
 GECIKME_UST_SINIR_S = 3600.0
 
 
+def bulgular_format(bulgular: list[Any]) -> bool:
+    return any(b.kod == "FORMAT" for b in bulgular)
+
+
 def _gecikme(veri: Any, simdi: float) -> float | None:
     """Paketin üretilmesinden (``ts``) işlenmesine kadar geçen süre."""
     if not isinstance(veri, dict):
@@ -462,6 +466,10 @@ class Shard:
                 "islenme_zamani": simdi,
                 "stream_id": mesaj_id,
             }
+            iha_dedektoru = self.dedektor.dedektorler.get(tm.iha_kimligi(veri))
+            menzil = iha_dedektoru.son_donus if iha_dedektoru is not None and not bulgular_format(bulgular) else None
+            if menzil is not None:
+                cikti["menzil"] = {k: round(v, 3) for k, v in menzil.items()}
             gecikme = _gecikme(veri, simdi)
             if gecikme is not None:
                 cikti["gecikme_s"] = round(gecikme, 4)

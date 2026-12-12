@@ -131,3 +131,62 @@ def test_coklu_dedektor_ihalari_ayri_izler():
     assert "KAYIP" in kodlar(d.kontrol(paket(8, iha_id="IHA-2")))
     assert d.istatistik()["iha_sayisi"] == 3
     assert d.kayip_paket == 2
+
+
+def donus_paketi(seq, batarya, x, ev=(39.0, 32.0), hiz=200.0):
+    return paket(seq, ts=float(seq), batarya=batarya, x=x, y=32.0, hiz=hiz, ev_x=ev[0], ev_y=ev[1])
+
+
+def test_eve_donus_siniri():
+    # Kalkış 39.0'da; İHA kuzeye uzaklaşırken batarya saniyede %0.1 düşüyor.
+    # Her saniye ~0.0005° (≈55 m, 200 km/sa) ilerler.
+    d = AnomaliDedektoru()
+    uyarilar = []
+    for seq in range(1, 801):
+        bat = 90.0 - 0.1 * seq
+        x = 39.0 + 0.0005 * seq
+        for b in d.kontrol(donus_paketi(seq, round(bat, 1), x)):
+            if b.kod == "EVE_DONUS_SINIRI":
+                uyarilar.append((seq, b))
+    assert len(uyarilar) == 1, uyarilar  # sınır geçilince bir kez
+    seq, b = uyarilar[0]
+    assert b.seviye == KRITIK and "dk" in b.mesaj
+    # Beklenen an: kalan (90-0.1s-10)/0.1 s  <=  1.25 * mesafe/hız
+    #   mesafe(s) ≈ 0.0005*s*111.2 km, dönüş(s) ≈ mesafe/200*3600*1.25 ≈ 1.25 s  =>  800 - s <= 1.25 s  =>  s ≈ 356
+    assert 330 <= seq <= 380, seq
+    assert d.son_donus is not None and d.son_donus["kalan_s"] <= d.son_donus["donus_s"]
+
+
+def test_eve_donus_ev_alani_yoksa_ilk_konum_ve_sicrama_tahmini_bozmaz():
+    d = AnomaliDedektoru()
+    for seq in range(1, 60):
+        p = paket(seq, batarya=round(90.0 - 0.05 * seq, 2), x=39.0, y=32.0)
+        d.kontrol(p)
+    assert d.ev == (39.0, 32.0)
+    hiz = d.tuketim_hizi
+    assert hiz == pytest.approx(0.05, rel=0.05)
+    # Ani batarya düşüşü (anomali) tüketim tahminini bozmaz
+    d.kontrol(paket(60, batarya=60.0, x=39.0, y=32.0))
+    for seq in range(61, 100):
+        d.kontrol(paket(seq, batarya=round(60.0 - 0.05 * (seq - 60), 2), x=39.0, y=32.0))
+    assert d.tuketim_hizi == pytest.approx(0.05, rel=0.1)
+    # Yerinde dururken (mesafe 0) uyarı yok
+    assert d.son_donus["mesafe_km"] == 0
+
+
+def test_eve_donus_hatali_ev_alani_yok_sayilir():
+    d = AnomaliDedektoru()
+    d.kontrol(paket(1, ev_x="kuzey", ev_y=32.0))
+    assert d.ev == (39.5, 32.5)
+    d.kontrol(paket(2, ev_x=200.0, ev_y=32.0))
+    assert d.ev == (39.5, 32.5)
+    d.kontrol(paket(3, ev_x=39.1, ev_y=32.1))
+    assert d.ev == (39.1, 32.1)
+
+
+def test_simulator_kalkis_noktasini_gonderir():
+    rng = random.Random(3)
+    st = baslangic_durumu(rng, t0=0.0)
+    p1 = telemetri_uret(st, 1.0, 1, rng, anomali_periyodu=0, t=1.0)
+    p2 = telemetri_uret(st, 1.0, 2, rng, anomali_periyodu=0, t=2.0)
+    assert (p1["ev_x"], p1["ev_y"]) == (p2["ev_x"], p2["ev_y"]) and p2["x"] != p2["ev_x"]

@@ -319,3 +319,16 @@ def test_baglanti_hazirligindaki_hata_sureci_cokertmez(ayarlar, fabrika, r, monk
     for _ in range(3):
         s.adim()
     assert s.rol == AKTIF
+
+
+def test_sonucta_eve_donus_tahmini(ikili, r):
+    s1, s2 = ikili
+    tur(s1, s2)
+    for seq in range(1, 31):
+        v = {"ts": float(seq), "seq": seq, "hiz": 200.0, "irtifa": 3000.0, "batarya": 90.0 - 0.1 * seq}
+        v.update(x=39.0 + 0.0005 * seq, y=32.0, ev_x=39.0, ev_y=32.0)
+        r.xadd(cfg.STREAM_TELEMETRI, {"veri": json.dumps(v)})
+    tur(s1, s2)
+    son = json.loads(r.xrevrange(cfg.STREAM_ISLENMIS, count=1)[0][1]["sonuc"])
+    assert son["menzil"]["kalan_s"] == pytest.approx(770, rel=0.05)
+    assert son["menzil"]["mesafe_km"] == pytest.approx(1.67, rel=0.05)
